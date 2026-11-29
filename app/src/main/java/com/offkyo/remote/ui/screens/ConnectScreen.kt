@@ -73,12 +73,13 @@ fun ConnectScreen(vm: MainViewModel) {
             }
             discovery.found.forEach { r ->
                 ListItem(
-                    headlineContent = { Text(r.model, maxLines = 1) },
-                    supportingContent = { Text(r.host, maxLines = 1) },
-                    leadingContent = { Icon(Icons.Filled.Speaker, null) },
                     modifier = Modifier.fillMaxWidth(),
+                    leadingContent = { Icon(Icons.Filled.Speaker, null) },
                     trailingContent = { Button(onClick = { vm.choose(r) }) { Text("Connect") } },
-                )
+                    supportingContent = { Text(r.host, maxLines = 1) },
+                ) {
+                    Text(r.model, maxLines = 1)
+                }
             }
             OutlinedButton(onClick = vm::scan, enabled = !discovery.scanning) { Text("Search again") }
         }

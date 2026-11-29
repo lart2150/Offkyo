@@ -27,9 +27,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -184,7 +186,7 @@ fun LevelSlider(
             )
             TextButton(onClick = { onChange(0) }, enabled = enabled && value != null && value != 0) { Text("0") }
         }
-        Slider(
+        ReceiverSlider(
             value = slider.dragging ?: (slider.held ?: value ?: 0).toFloat(),
             onValueChange = {
                 val old = slider.dragging?.let { d -> snap(d, min, step) }
@@ -198,6 +200,35 @@ fun LevelSlider(
             enabled = enabled && value != null,
         )
     }
+}
+
+/**
+ * Material 3 slider on the [SliderState] API, driven by an outside value (the receiver's
+ * state, or the finger while dragging). The state is recreated if the range or steps change,
+ * e.g. when the receiver's profile replaces the fallback one.
+ */
+@Composable
+fun ReceiverSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    modifier: Modifier = Modifier,
+    steps: Int = 0,
+    enabled: Boolean = true,
+) {
+    val state = remember(steps, valueRange) { SliderState(value, steps, valueRange) }
+    SideEffect { if (state.value != value) state.value = value }
+    Slider(
+        state = state,
+        onValueChange = {
+            state.value = it
+            onValueChange(it)
+        },
+        modifier = modifier,
+        enabled = enabled,
+        onValueChangeFinished = onValueChangeFinished,
+    )
 }
 
 /**

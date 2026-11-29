@@ -24,7 +24,6 @@ import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,6 +41,7 @@ import com.offkyo.remote.protocol.ListeningModes
 import com.offkyo.remote.ui.MainViewModel
 import com.offkyo.remote.ui.components.RepeatIconButton
 import com.offkyo.remote.ui.components.SectionCard
+import com.offkyo.remote.ui.components.ReceiverSlider
 import com.offkyo.remote.ui.components.rememberSliderHold
 import com.offkyo.remote.ui.components.rememberTap
 import kotlin.math.roundToInt
@@ -141,7 +141,7 @@ private fun VolumeCard(state: ReceiverState, vm: MainViewModel) {
             RepeatIconButton(Icons.Filled.Add, "Volume up", vm::volumeUp)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Slider(
+            ReceiverSlider(
                 value = slider.dragging ?: (slider.held ?: state.volume ?: 0).toFloat(),
                 onValueChange = {
                     val old = slider.dragging?.roundToInt()

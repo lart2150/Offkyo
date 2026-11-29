@@ -179,9 +179,10 @@ class ReceiverClient(
     private suspend fun writeLoop(output: OutputStream) {
         while (true) {
             val cmd = outbox.take()
+            // Record before writing: the reply can be read before write() even returns.
+            recordIfModeSelection(cmd)
             output.write(Iscp.encode(cmd))
             output.flush()
-            recordIfModeSelection(cmd)
             delay(timing.sendSpacingMs)
         }
     }

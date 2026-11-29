@@ -104,6 +104,23 @@ class CaptureTest {
         assertEquals(a.listeningMode, ListeningModes.name(s.listeningMode))
     }
 
+    // ---- Dolby D+ 7.1 with a second client connected ----------------------------------------
+
+    @Test fun dolbyPlus71SessionWithRepliesForAnotherClient() {
+        val bytes = resource("session_on_71.bin")
+        val msgs = frame(bytes, 1460)
+        assertEquals(msgs, frame(bytes, 1)) // chunking doesn't matter
+        // Replies to the other client's queries arrive here too.
+        assertTrue(msgs.count { it.cmd == "IFA" } >= 2)
+        val s = msgs.fold(ReceiverState()) { acc, m -> acc.apply(m) }
+        assertEquals("Dolby D + 7.1 ch", s.formatKey)
+        assertEquals("4.1 ch", s.audioInfo!!.outputChannels)
+        assertEquals("40", s.listeningMode)
+        assertEquals("Straight Decode", ListeningModes.name(s.listeningMode))
+        assertEquals(true, s.phaseMatchingBass)
+        assertTrue(s.unavailableControls.isEmpty())
+    }
+
     @Test fun bothCapturesDescribeTheSameReceiver() {
         val nri = { b: ByteArray -> frame(b, b.size).first { it.cmd == "NRI" }.param }
         assertEquals(ReceiverProfile.parse(nri(session)), ReceiverProfile.parse(nri(sessionOn)))

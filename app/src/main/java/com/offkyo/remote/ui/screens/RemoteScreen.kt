@@ -3,7 +3,11 @@ package com.offkyo.remote.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +34,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +52,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.offkyo.remote.data.ReceiverState
 import com.offkyo.remote.ui.MainViewModel
@@ -89,7 +96,10 @@ fun RemoteScreen(state: ReceiverState, vm: MainViewModel) {
                     selected = target == t,
                     onClick = { selected = t },
                     shape = SegmentedButtonDefaults.itemShape(i, targets.size),
-                ) { Text(remoteLabels.getValue(t)) }
+                    // No checkmark: the filled background already marks the selection, and the
+                    // check would steal room from the label on narrow screens or large fonts.
+                    icon = {},
+                ) { Text(remoteLabels.getValue(t), maxLines = 1, softWrap = false) }
             }
         }
         val key: (String) -> Unit = { vm.remote(target, it) }
@@ -101,34 +111,93 @@ fun RemoteScreen(state: ReceiverState, vm: MainViewModel) {
     }
 }
 
+/**
+ * Power on the left, two keys at their natural width on the right. Labels are never squeezed;
+ * at extreme font sizes the keys wrap onto the next line instead.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KeyRow(content: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
+private fun TopKeys(power: () -> Unit, first: Pair<String, () -> Unit>, second: Pair<String, () -> Unit>) {
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        PowerKey(power)
+        Spacer(Modifier.weight(1f))
+        KeyButton(first.first, first.second)
+        KeyButton(second.first, second.second)
+    }
+}
+
+/**
+ * Equal-width keys in one row when the widest label fits, otherwise in balanced rows
+ * (4 keys → 2×2, 3 → 2 + 1), so narrow phones, Fold cover screens and large fonts neither clip
+ * labels nor strand one key on its own line.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun KeyGrid(keys: List<Pair<String, () -> Unit>>) {
+    val measurer = rememberTextMeasurer()
+    val style = MaterialTheme.typography.labelLarge // what FilledTonalButton uses for its label
+    val density = LocalDensity.current
+    val gap = 8.dp
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val widestKey = with(density) {
+            keys.maxOf { (label, _) ->
+                val text = measurer.measure(label, style, maxLines = 1, softWrap = false).size.width.toDp()
+                maxOf(ButtonDefaults.MinWidth, text + KEY_SIDE_PADDING * 2 + 4.dp)
+            }
+        }
+        val fitsOneRow = widestKey * keys.size + gap * (keys.size - 1) <= maxWidth
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalArrangement = Arrangement.spacedBy(gap),
+            maxItemsInEachRow = if (fitsOneRow) keys.size else (keys.size + 1) / 2,
+        ) {
+            keys.forEach { (label, onClick) -> KeyButton(label, onClick, Modifier.weight(1f)) }
+        }
+    }
+}
+
+/** Matches KeyButton's horizontal content padding. */
+private val KEY_SIDE_PADDING = 4.dp
+
+/**
+ * A row of keys that wraps onto another line when the labels don't fit (narrow phones, Fold
+ * cover screens, large font or screen zoom) instead of clipping them.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun KeyRow(content: @Composable FlowRowScope.() -> Unit) {
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        content = content,
+    )
 }
 
 @Composable
-private fun RowScope.Key(label: String, onClick: () -> Unit) = KeyButton(label, onClick, Modifier.weight(1f))
+private fun FlowRowScope.Key(label: String, onClick: () -> Unit) = KeyButton(label, onClick, Modifier.weight(1f))
 
 @Composable
 private fun ReceiverRemote(state: ReceiverState, vm: MainViewModel, key: (String) -> Unit) {
     val profile = state.effectiveProfile
     SectionCard(null) {
-        KeyRow {
-            if (profile.has("Home")) Key("Home") { key("HOME") }
-            if (profile.has("Quick")) Key("Quick") { key("QUICK") }
-            // NRI reports Menu disabled, but the physical remote's Setup key is OSDMENU.
-            Key("Setup") { key("MENU") }
-        }
+        KeyGrid(
+            buildList {
+                if (profile.has("Home")) add("Home" to { key("HOME") })
+                if (profile.has("Quick")) add("Quick" to { key("QUICK") })
+                // NRI reports Menu disabled, but the physical remote's Setup key is OSDMENU.
+                add("Setup" to { key("MENU") })
+            },
+        )
         DPad(onKey = key, modifier = Modifier.fillMaxWidth())
-        KeyRow {
-            Key("Return") { key("EXIT") }
-            Key("Audio") { key("AUDIO") }
-            Key("Video") { key("VIDEO") }
-        }
-        KeyRow {
-            Key("Display") { vm.display() }
-            Key("Dimmer") { vm.dimmer() }
-        }
+        KeyGrid(listOf("Return" to { key("EXIT") }, "Audio" to { key("AUDIO") }, "Video" to { key("VIDEO") }))
+        KeyGrid(listOf("Display" to { vm.display() }, "Dimmer" to { vm.dimmer() }))
     }
     if (state.power == true) VolumeStrip(state, vm)
 }
@@ -157,20 +226,15 @@ private fun PlayerRemote(state: ReceiverState, vm: MainViewModel, key: (String) 
         }
     }
     SectionCard(null) {
-        KeyRow {
-            PowerKey { key("POWER") }
-            Spacer(Modifier.weight(1f))
-            Key("Top menu") { key("TOPMENU") }
-            Key("Menu") { key("MENU") }
-        }
+        TopKeys(power = { key("POWER") }, "Top menu" to { key("TOPMENU") }, "Menu" to { key("MENU") })
         TransportRow(key)
         DPad(onKey = key, modifier = Modifier.fillMaxWidth())
-        KeyRow {
-            Key("Return") { key("RETURN") }
-            Key("Setup") { key("SETUP") }
-            Key("Display") { key("DISP") }
-            Key("Clear") { key("CLEAR") }
-        }
+        KeyGrid(
+            listOf(
+                "Return" to { key("RETURN") }, "Setup" to { key("SETUP") },
+                "Display" to { key("DISP") }, "Clear" to { key("CLEAR") },
+            ),
+        )
         ColorKeys(key)
     }
     NumberPad(key)
@@ -180,12 +244,7 @@ private fun PlayerRemote(state: ReceiverState, vm: MainViewModel, key: (String) 
 private fun TvRemote(state: ReceiverState, vm: MainViewModel, key: (String) -> Unit) {
     CecNotice(state, vm)
     SectionCard(null) {
-        KeyRow {
-            PowerKey { key("POWER") }
-            Spacer(Modifier.weight(1f))
-            Key("Input") { key("INPUT") }
-            Key("Guide") { key("GUIDE") }
-        }
+        TopKeys(power = { key("POWER") }, "Input" to { key("INPUT") }, "Guide" to { key("GUIDE") })
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             RockerColumn("Vol", Icons.Filled.Add, Icons.Filled.Remove, { key("VLUP") }, { key("VLDN") })
             FilledTonalIconButton(onClick = { key("MUTE") }, Modifier.size(56.dp)) {
@@ -194,12 +253,12 @@ private fun TvRemote(state: ReceiverState, vm: MainViewModel, key: (String) -> U
             RockerColumn("Ch", Icons.Filled.KeyboardArrowUp, Icons.Filled.KeyboardArrowDown, { key("CHUP") }, { key("CHDN") })
         }
         DPad(onKey = key, modifier = Modifier.fillMaxWidth())
-        KeyRow {
-            Key("Return") { key("RETURN") }
-            Key("Setup") { key("SETUP") }
-            Key("Info") { key("DISP") }
-            Key("Prev") { key("PREV") }
-        }
+        KeyGrid(
+            listOf(
+                "Return" to { key("RETURN") }, "Setup" to { key("SETUP") },
+                "Info" to { key("DISP") }, "Last ch" to { key("PREV") }, // previous channel
+            ),
+        )
         ColorKeys(key)
     }
     NumberPad(key)
@@ -226,12 +285,22 @@ private fun PowerKey(onClick: () -> Unit) {
 private fun TransportRow(key: (String) -> Unit) {
     val tap = rememberTap()
     val keys: List<Pair<ImageVector, String>> = listOf(
-        Icons.Filled.SkipPrevious to "SKIP.R", Icons.Filled.FastRewind to "REW", Icons.Filled.PlayArrow to "PLAY",
-        Icons.Filled.Pause to "PAUSE", Icons.Filled.Stop to "STOP", Icons.Filled.FastForward to "FF", Icons.Filled.SkipNext to "SKIP.F",
+        Icons.Filled.SkipPrevious to "SKIP.R", Icons.Filled.FastRewind to "REW",
+        Icons.Filled.FastForward to "FF", Icons.Filled.SkipNext to "SKIP.F",
+        Icons.Filled.PlayArrow to "PLAY", Icons.Filled.Pause to "PAUSE", Icons.Filled.Stop to "STOP",
     )
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        keys.forEach { (icon, k) ->
-            FilledTonalIconButton(onClick = { tap { key(k) } }) { Icon(icon, k) }
+    // Two rows: seven 48 dp touch targets don't fit across most phones.
+    val (seek, play) = keys.partition { it.second in setOf("SKIP.R", "REW", "FF", "SKIP.F") }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            seek.forEach { (icon, k) ->
+                FilledTonalIconButton(onClick = { tap { key(k) } }) { Icon(icon, k) }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally)) {
+            play.forEach { (icon, k) ->
+                FilledTonalIconButton(onClick = { tap { key(k) } }, Modifier.size(56.dp)) { Icon(icon, k, Modifier.size(28.dp)) }
+            }
         }
     }
 }

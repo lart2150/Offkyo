@@ -9,6 +9,11 @@ class ToggleIntent(private val windowMs: Long = 1_500, private val clock: () -> 
     private var last: Boolean? = null
     private var at = 0L
 
+    /** Drop the pending intent: a fresh report arrived, or the command was never sent. */
+    fun forget() {
+        last = null
+    }
+
     fun next(reported: Boolean?): Boolean {
         val now = clock()
         val current = last?.takeIf { now - at < windowMs } ?: reported ?: false

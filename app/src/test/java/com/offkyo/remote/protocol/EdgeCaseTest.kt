@@ -123,6 +123,30 @@ class EdgeCaseTest {
         assertEquals(1, s.apply(msg("DIMzz")).dimmer)
     }
 
+    @Test fun levelNaMarksTheControlUnavailableAndValuesDontClearIt() {
+        var s = ReceiverState(center = 5).apply(msg("CTLN/A"))
+        assertEquals(setOf("CTL"), s.unavailableControls)
+        assertEquals(5, s.center)
+        s = s.apply(msg("CTL+5")) // query reply with the stored value
+        assertEquals(setOf("CTL"), s.unavailableControls)
+        s = s.apply(msg("SWLN/A")).apply(msg("TFRN/A")).apply(msg("PWRN/A"))
+        assertEquals(setOf("CTL", "SWL", "TFR"), s.unavailableControls)
+    }
+
+    @Test fun changingInputClearsTheOldSignalFormat() {
+        val pcm = AudioInfo.parse("HDMI 1,PCM,48 kHz,2.0 ch,Direct,2.0 ch,")
+        val s = ReceiverState(input = "10", audioInfo = pcm)
+        assertNull(s.apply(msg("SLI24")).audioInfo)
+        assertEquals(pcm, s.apply(msg("SLI10")).audioInfo) // same input: keep
+        assertEquals(pcm, ReceiverState(audioInfo = pcm).apply(msg("SLI10")).audioInfo) // first report: keep
+    }
+
+    @Test fun changingListeningModeReEnablesToneButNotOtherLevels() {
+        val s = ReceiverState(listeningMode = "01", unavailableControls = setOf("TFR", "CTL"))
+        assertEquals(setOf("CTL"), s.apply(msg("LMD00")).unavailableControls)
+        assertEquals(setOf("TFR", "CTL"), s.apply(msg("LMD01")).unavailableControls) // no change
+    }
+
     @Test fun audioInfoNaClearsButOtherNaKeepState() {
         val s = ReceiverState(volume = 10, audioInfo = AudioInfo.parse("HDMI 1,PCM,48 kHz,2.0 ch,Direct,2.0 ch,"))
         assertNull(s.apply(msg("IFAN/A")).audioInfo)

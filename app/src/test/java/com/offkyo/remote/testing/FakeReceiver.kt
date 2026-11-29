@@ -51,6 +51,12 @@ class FakeReceiver(seed: ByteArray = Captures.sessionStandby) : Closeable {
     /** When true, commands are recorded but never answered. */
     @Volatile var silent = false
 
+    /** `LMD<from>` is answered with `LMD<to>`, like the TX-NR525 answering LMD02 with LMD80. */
+    @Volatile var redirectModes: Map<String, String> = emptyMap()
+
+    /** Set commands for these 3-letter codes are refused with `N/A` (queries still answer). */
+    @Volatile var refuseSets: Set<String> = emptySet()
+
     /** Delay before each reply, to make replies overlap later commands. */
     @Volatile var replyDelayMs = 0L
 
@@ -124,6 +130,8 @@ class FakeReceiver(seed: ByteArray = Captures.sessionStandby) : Closeable {
         when {
             p == "QSTN" -> values[cmd]?.let { reply(cmd, it) }
             cmd in NO_REPLY -> Unit
+            cmd in refuseSets -> reply(cmd, "N/A")
+            cmd == "LMD" && p in redirectModes -> setAndReply(cmd, redirectModes.getValue(p))
             cmd == "LMD" -> if (p in acceptedModes) setAndReply(cmd, p) else reply(cmd, "N/A")
             cmd == "MVL" && p == "UP" -> setAndReply(cmd, "%02X".format(volume() + 1))
             cmd == "MVL" && p == "DOWN" -> setAndReply(cmd, "%02X".format((volume() - 1).coerceAtLeast(0)))

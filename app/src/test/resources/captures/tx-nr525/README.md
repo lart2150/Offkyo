@@ -13,3 +13,8 @@ with read-only queries only.
 
 Also observed verbatim (logcat, 2026-11-29) with a Dolby Digital Plus 5.1 source:
 `IFAHDMI 1,Dolby D +,48 kHz,5.1 ch,Dolby D +,4.1 ch,` with `LMD40` (Straight Decode).
+
+- `session_on_71.bin`: same queries while streaming a Dolby Digital Plus **7.1** source
+  (`IFAHDMI 1,Dolby D +,48 kHz,7.1 ch,Dolby D +,4.1 ch,`, `LMD40` Straight Decode, `PMB01`).
+  Another client (the app on an emulator) was connected and querying at the same time, so
+  most replies appear twice: the receiver sends every reply to **all** open connections.

@@ -250,6 +250,20 @@ class ReceiverClientTest {
         assertFalse("00 not rejected", s.isModeRejected("00"))
     }
 
+    @Test fun aRedirectedModeDoesNotTakeTheBlameForALaterRejection() {
+        connectAndSettle()
+        fake.change(pcmStereo)
+        awaitState(what = "PCM format") { it.formatKey == "PCM 2.0 ch" }
+        fake.redirectModes = mapOf("02" to "80") // real TX-NR525 behaviour (PROTOCOL.md §6.1)
+        fake.replyDelayMs = 150
+        client.selectListeningMode("02")
+        awaitTrue(what = "LMD02 on the wire") { fake.count("LMD02") == 1 }
+        client.selectListeningMode("07") // N/A on this unit
+        val s = awaitState(what = "07 rejected") { it.isModeRejected("07") }
+        assertFalse("02 must not be blamed", s.isModeRejected("02"))
+        assertEquals("80", s.listeningMode)
+    }
+
     @Test fun timeoutWithoutReplyDoesNotRejectTheMode() {
         connectAndSettle()
         fake.silent = true
@@ -316,6 +330,59 @@ class ReceiverClientTest {
         assertTrue(client.state.value.rejectedModes.isEmpty())
     }
 
+    // ---- refused level controls -----------------------------------------------------------
+
+    @Test fun aRefusedLevelControlIsMarkedUnavailableUntilRetriedOrReconnected() {
+        fake.refuseSets = setOf("CTL") // center speaker off in setup: the TX-NR525 answers CTLN/A
+        connectAndSettle()
+        client.send("CTL+3", "CTL")
+        val s = awaitState(what = "center unavailable") { "CTL" in it.unavailableControls }
+        assertEquals(5, s.center) // the stored value is unchanged
+
+        // The receiver still answers queries with the stored value; that must not clear it.
+        client.send("CTLQSTN", "CTLQSTN")
+        awaitTrue(what = "CTL queried") { fake.count("CTLQSTN") >= 2 }
+        Thread.sleep(100)
+        assertTrue("CTL" in client.state.value.unavailableControls)
+
+        client.retryControl("CTL")
+        assertFalse("CTL" in client.state.value.unavailableControls)
+
+        client.send("CTL+3", "CTL")
+        awaitState(what = "unavailable again") { "CTL" in it.unavailableControls }
+        client.connect("127.0.0.1", fake.port)
+        assertTrue(client.state.value.unavailableControls.isEmpty())
+    }
+
+    @Test fun retryingARefusedControlQueriesItAgain() {
+        fake.refuseSets = setOf("CTL")
+        connectAndSettle()
+        client.send("CTL+3", "CTL")
+        awaitState(what = "center unavailable") { "CTL" in it.unavailableControls }
+        val before = fake.count("CTLQSTN")
+        client.retryControl("CTL")
+        awaitTrue(what = "CTL re-queried") { fake.count("CTLQSTN") == before + 1 }
+    }
+
+    @Test fun aReconnectStartsWithEveryControlEnabled() {
+        fake.refuseSets = setOf("CTL")
+        connectAndSettle()
+        client.send("CTL+3", "CTL")
+        awaitState(what = "center unavailable") { "CTL" in it.unavailableControls }
+        fake.dropConnection()
+        awaitTrue(what = "reconnected") { fake.connections.get() == 2 }
+        awaitState(what = "controls enabled again") { it.connected && it.unavailableControls.isEmpty() }
+    }
+
+    @Test fun otherLevelControlsStayUsableWhenOneIsRefused() {
+        fake.refuseSets = setOf("CTL")
+        connectAndSettle()
+        client.send("CTL+3", "CTL")
+        client.send("SWL-2", "SWL")
+        val s = awaitState(what = "sub changed") { it.subwoofer == -2 }
+        assertEquals(setOf("CTL"), s.unavailableControls)
+    }
+
     // ---- receivers without NRI ------------------------------------------------------------
 
     @Test fun worksWithTheFallbackProfileWhenNriIsNeverAnswered() {
@@ -355,6 +422,27 @@ class ReceiverClientTest {
         fake.pushRaw(header + "!1MVL".toByteArray())
         awaitTrue(timeoutMs = 4_000, what = "reconnect") { fake.connections.get() >= 2 }
         awaitState(what = "working again") { it.connected && it.profile != null }
+    }
+
+    /**
+     * Smoke test for switching receivers. The stale-session guard in ReceiverClient covers a
+     * window too narrow to hit reliably from here (the old socket closes almost at once), so
+     * this checks the outcome, not the guard itself.
+     */
+    @Test fun switchingReceiversShowsTheNewReceiversState() {
+        connectAndSettle()
+        FakeReceiver().use { other ->
+            other.set("MVL", "10")
+            client.connect("127.0.0.1", other.port) // a different receiver (own port, own session)
+            // The old receiver keeps talking while its socket is being torn down.
+            repeat(20) {
+                fake.push("MVL50")
+                Thread.sleep(10)
+            }
+            awaitState(what = "new receiver's volume") { it.connected && it.volume == 0x10 }
+            Thread.sleep(200)
+            assertEquals(0x10, client.state.value.volume)
+        }
     }
 
     @Test fun disconnectGoesIdleAndStaysIdle() {

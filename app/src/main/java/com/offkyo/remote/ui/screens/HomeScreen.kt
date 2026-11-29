@@ -128,7 +128,7 @@ private fun VolumeCard(state: ReceiverState, vm: MainViewModel) {
 
     SectionCard("Volume") {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            RepeatIconButton(Icons.Filled.Remove, "Volume down", vm::volumeDown)
+            RepeatIconButton(Icons.Filled.Remove, "Volume down", { slider.held = null; vm.volumeDown() })
             Text(
                 shown?.toString() ?: "—",
                 style = MaterialTheme.typography.displayMedium,
@@ -138,7 +138,7 @@ private fun VolumeCard(state: ReceiverState, vm: MainViewModel) {
                 modifier = Modifier.weight(1f),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
-            RepeatIconButton(Icons.Filled.Add, "Volume up", vm::volumeUp)
+            RepeatIconButton(Icons.Filled.Add, "Volume up", { slider.held = null; vm.volumeUp() })
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             ReceiverSlider(

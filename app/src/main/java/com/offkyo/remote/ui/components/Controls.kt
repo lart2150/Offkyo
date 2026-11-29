@@ -6,6 +6,7 @@ import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -154,8 +155,14 @@ fun DPad(onKey: (String) -> Unit, modifier: Modifier = Modifier, enabled: Boolea
 @Composable
 fun KeyButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val tap = rememberTap()
-    FilledTonalButton(onClick = { tap(onClick) }, modifier = modifier, enabled = enabled) {
-        Text(label, maxLines = 1)
+    // Tight side padding so four keys fit in a row on a narrow phone without clipping.
+    FilledTonalButton(
+        onClick = { tap(onClick) },
+        modifier = modifier,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+    ) {
+        Text(label, maxLines = 1, softWrap = false)
     }
 }
 
@@ -173,9 +180,16 @@ fun LevelSlider(
     onChange: (Int) -> Unit,
     enabled: Boolean = true,
     unit: String = "",
+    /** Set when the receiver refused this control; disables it and explains why. */
+    unavailableNote: String? = null,
+    onRetry: () -> Unit = {},
 ) {
     val slider = rememberSliderHold(value)
+    val unavailable = unavailableNote != null
+    // A refused change won't be echoed; don't keep showing it.
+    LaunchedEffect(unavailable) { if (unavailable) slider.held = null }
     val shown = slider.dragging?.let { snap(it, min, step) } ?: slider.held ?: value
+    @Suppress("NAME_SHADOWING") val enabled = enabled && !unavailable
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
@@ -184,7 +198,13 @@ fun LevelSlider(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            TextButton(onClick = { onChange(0) }, enabled = enabled && value != null && value != 0) { Text("0") }
+            TextButton(
+                onClick = {
+                    slider.held = null
+                    onChange(0)
+                },
+                enabled = enabled && value != null && value != 0,
+            ) { Text("0") }
         }
         ReceiverSlider(
             value = slider.dragging ?: (slider.held ?: value ?: 0).toFloat(),
@@ -199,6 +219,17 @@ fun LevelSlider(
             steps = ((max - min) / step - 1).coerceAtLeast(0),
             enabled = enabled && value != null,
         )
+        if (unavailableNote != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    unavailableNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onRetry) { Text("Try again") }
+            }
+        }
     }
 }
 

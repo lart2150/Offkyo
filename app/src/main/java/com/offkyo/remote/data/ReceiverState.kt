@@ -39,6 +39,13 @@ data class ReceiverState(
 
     /** Listening modes the receiver rejected, keyed by [AudioInfo.formatKey]. */
     val rejectedModes: Map<String, Set<String>> = emptyMap(),
+
+    /**
+     * Level commands (`TFR`, `CTL`, `SWL`) the receiver answered with `N/A`, e.g. center level
+     * while the center speaker is off. Queries still return the stored value, so a later
+     * value doesn't clear this; only a retry or a new connection does.
+     */
+    val unavailableControls: Set<String> = emptySet(),
 ) {
     val connected get() = status == ConnectionStatus.Connected
     val effectiveProfile get() = profile ?: ReceiverProfile.Fallback
@@ -52,17 +59,35 @@ private fun bool(p: String): Boolean? = when (p) {
     else -> null
 }
 
-/** Applies one inbound message. Unknown commands and `N/A` leave state unchanged. */
+/** Level commands whose `N/A` reply means the receiver refuses that control right now. */
+val LEVEL_COMMANDS = setOf("TFR", "CTL", "SWL")
+
+/**
+ * Applies one inbound message. Unknown commands leave state unchanged. `N/A` keeps the last
+ * value, except that it clears audio info and marks level controls unavailable.
+ */
 fun ReceiverState.apply(msg: IscpMessage): ReceiverState {
     val p = msg.param
-    // Audio info going N/A means "no format to report now"; don't keep showing a stale one.
-    if (p == Codec.NA) return if (msg.cmd == "IFA") copy(audioInfo = null) else this
+    if (p == Codec.NA) {
+        return when (msg.cmd) {
+            // Audio info going N/A means "no format to report now"; don't keep a stale one.
+            "IFA" -> copy(audioInfo = null)
+            in LEVEL_COMMANDS -> copy(unavailableControls = unavailableControls + msg.cmd)
+            else -> this
+        }
+    }
     return when (msg.cmd) {
         "PWR" -> copy(power = bool(p) ?: power)
         "MVL" -> copy(volume = Codec.parseHex(p) ?: volume)
         "AMT" -> copy(muted = bool(p) ?: muted)
-        "SLI" -> copy(input = p.uppercase())
-        "LMD" -> copy(listeningMode = p.uppercase())
+        "SLI" -> p.uppercase().let { new ->
+            // A new input means a new signal; the old format is wrong until IFA is re-read.
+            copy(input = new, audioInfo = if (input != null && new != input) null else audioInfo)
+        }
+        "LMD" -> p.uppercase().let { new ->
+            // Tone can be refused in one mode and allowed in another.
+            copy(listeningMode = new, unavailableControls = if (new != listeningMode) unavailableControls - "TFR" else unavailableControls)
+        }
         "IFA" -> copy(audioInfo = AudioInfo.parse(p) ?: audioInfo)
         "TFR" -> Codec.parseTone(p).let { (b, t) -> copy(bass = b ?: bass, treble = t ?: treble) }
         "CTL" -> copy(center = Codec.parseSignedLevel(p) ?: center)

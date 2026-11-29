@@ -20,6 +20,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -115,8 +117,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val muteIntent = ToggleIntent { SystemClock.elapsedRealtime() }
 
+    init {
+        // Any new mute report (our echo, the IR remote, another app) is fresher than our intent.
+        viewModelScope.launch { state.map { it.muted }.distinctUntilChanged().collect { muteIntent.forget() } }
+    }
+
     /** Same coalesce key, so a quick second tap replaces the first: net "no change". */
-    fun toggleMute() = client.send(Commands.mute(muteIntent.next(state.value.muted)), "AMT")
+    fun toggleMute() {
+        val target = muteIntent.next(state.value.muted)
+        if (!client.send(Commands.mute(target), "AMT")) muteIntent.forget()
+    }
     fun selectInput(id: String) = client.send(Commands.input(id), "SLI")
 
     fun selectListeningMode(code: String) = client.selectListeningMode(code)
@@ -125,6 +135,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setTreble(v: Int) = client.send(Commands.treble(v, profile.control("Treble")), "TFRT")
     fun setCenter(v: Int) = client.send(Commands.center(v, profile.control("Center Level")), "CTL")
     fun setSubwoofer(v: Int) = client.send(Commands.subwoofer(v, profile.control("Subwoofer Level")), "SWL")
+    fun retryControl(cmd: String) = client.retryControl(cmd)
     fun setPhaseMatchingBass(on: Boolean) = client.send(Commands.phaseMatchingBass(on), "PMB")
     fun setMusicOptimizer(on: Boolean) = client.send(Commands.musicOptimizer(on), "MOT")
 

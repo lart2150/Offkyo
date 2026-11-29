@@ -28,6 +28,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * One persistent eISCP TCP connection with automatic reconnect.
@@ -73,6 +74,12 @@ class ReceiverClient(
 
     @Volatile private var lastRx = 0L
 
+    /**
+     * Bumped on every connect/disconnect. A cancelled session's reader can still be draining
+     * its socket for a moment; anything it reads after that is ignored.
+     */
+    private val sessionId = AtomicLong()
+
     fun connect(host: String, port: Int = Iscp.DEFAULT_PORT) {
         stopSession()
         _state.update {
@@ -80,7 +87,8 @@ class ReceiverClient(
             val keep = if (it.host == host) it.rejectedModes else emptyMap()
             ReceiverState(status = ConnectionStatus.Connecting, host = host, rejectedModes = keep)
         }
-        session = scope.launch(Dispatchers.IO) { runSession(host, port) }
+        val id = sessionId.incrementAndGet()
+        session = scope.launch(Dispatchers.IO) { runSession(host, port, id) }
     }
 
     fun disconnect() {
@@ -89,6 +97,7 @@ class ReceiverClient(
     }
 
     private fun stopSession() {
+        sessionId.incrementAndGet()
         session?.cancel()
         session = null
         resetSessionState()
@@ -114,6 +123,12 @@ class ReceiverClient(
         return outbox.offer(command, coalesceKey, maxQueued)
     }
 
+    /** Forget that the receiver refused a level control, so the user can try it again. */
+    fun retryControl(cmd: String) {
+        _state.update { it.copy(unavailableControls = it.unavailableControls - cmd) }
+        send("${cmd}QSTN", coalesceKey = "${cmd}QSTN") // refresh the value shown
+    }
+
     /** One volume step. Capped so holding a key or button stops promptly on release. */
     fun step(command: String) = send(command, maxQueued = MAX_QUEUED_STEPS)
 
@@ -126,7 +141,8 @@ class ReceiverClient(
         send(Commands.listeningMode(code), coalesceKey = "LMD")
     }
 
-    private suspend fun runSession(host: String, port: Int) {
+    private suspend fun runSession(host: String, port: Int, id: Long) {
+        fun current() = sessionId.get() == id
         var attempt = 0
         while (scope.isActive) {
             try {
@@ -139,11 +155,14 @@ class ReceiverClient(
                     attempt = 0
                     lastRx = System.currentTimeMillis()
                     resetSessionState()
-                    _state.update { it.copy(status = ConnectionStatus.Connected, lastError = null) }
+                    if (!current()) return
+                    // A refusal (e.g. center level) may not hold after the receiver restarts or its
+                    // setup changed, so a fresh connection starts with every control enabled.
+                    _state.update { it.copy(status = ConnectionStatus.Connected, lastError = null, unavailableControls = emptySet()) }
                     coroutineScope {
                         // Blocking socket reads ignore cancellation; closing the socket unblocks them.
                         launch { try { awaitCancellation() } finally { socket.close() } }
-                        launch { readLoop(socket.getInputStream()) }
+                        launch { readLoop(socket.getInputStream(), id) }
                         launch { writeLoop(socket.getOutputStream()) }
                         launch { watchdog() }
                         queryAll(includeProfile = true)
@@ -156,14 +175,16 @@ class ReceiverClient(
                 currentCoroutineContext().ensureActive()
                 if (e !is IOException) Log.w(TAG, "session error", e)
                 Log.i(TAG, "connection to $host:$port ended: $e")
-                _state.update { it.copy(status = ConnectionStatus.Reconnecting, lastError = e.message ?: e.javaClass.simpleName) }
+                if (current()) {
+                    _state.update { it.copy(status = ConnectionStatus.Reconnecting, lastError = e.message ?: e.javaClass.simpleName) }
+                }
             }
             attempt++
             delay(minOf(timing.reconnectBaseMs * attempt, timing.reconnectMaxMs))
         }
     }
 
-    private suspend fun readLoop(input: InputStream) {
+    private suspend fun readLoop(input: InputStream, id: Long) {
         val framer = IscpFramer()
         val buf = ByteArray(8 * 1024)
         while (true) {
@@ -172,7 +193,10 @@ class ReceiverClient(
             val messages = framer.feed(buf, n)
             // Only complete messages count as signs of life; a stuck partial packet must not.
             if (messages.isNotEmpty()) lastRx = System.currentTimeMillis()
-            messages.forEach(::onMessage)
+            for (msg in messages) {
+                if (sessionId.get() != id) return // superseded: don't touch the new session's state
+                onMessage(msg)
+            }
         }
     }
 
@@ -239,7 +263,12 @@ class ReceiverClient(
                 else -> {
                     val i = sentModes.indexOfFirst { it.code.equals(reported, ignoreCase = true) }
                     if (i < 0) {
-                        null to null // an unrelated push or a late echo
+                        // The receiver picked a different mode than asked (e.g. LMD02 -> LMD80):
+                        // that answers the oldest selection, which must not linger to take the
+                        // blame for a later N/A. (A knob push can end up here too; then at worst
+                        // one refusal goes unlearned, which is better than blaming the wrong mode.)
+                        sentModes.removeFirstOrNull()
+                        null to null
                     } else {
                         val hit = sentModes[i]
                         repeat(i + 1) { sentModes.removeFirst() } // older ones were superseded

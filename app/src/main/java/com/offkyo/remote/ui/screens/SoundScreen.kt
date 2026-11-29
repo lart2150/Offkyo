@@ -39,6 +39,11 @@ fun SoundScreen(state: ReceiverState, vm: MainViewModel) {
             return@Column
         }
 
+        val toneNote = if ("TFR" in state.unavailableControls) {
+            "Not available in the current listening mode or setup."
+        } else {
+            null
+        }
         val bass = profile.control("Bass")
         val treble = profile.control("Treble")
         if (bass != null || treble != null) {
@@ -51,10 +56,16 @@ fun SoundScreen(state: ReceiverState, vm: MainViewModel) {
                     )
                 }
                 bass?.let { c ->
-                    LevelSlider("Bass", state.bass, c.min ?: -10, c.max ?: 10, c.step ?: 2, vm::setBass, unit = " dB")
+                    LevelSlider(
+                        "Bass", state.bass, c.min ?: -10, c.max ?: 10, c.step ?: 2, vm::setBass, unit = " dB",
+                        unavailableNote = toneNote, onRetry = { vm.retryControl("TFR") },
+                    )
                 }
                 treble?.let { c ->
-                    LevelSlider("Treble", state.treble, c.min ?: -10, c.max ?: 10, c.step ?: 2, vm::setTreble, unit = " dB")
+                    LevelSlider(
+                        "Treble", state.treble, c.min ?: -10, c.max ?: 10, c.step ?: 2, vm::setTreble, unit = " dB",
+                        unavailableNote = toneNote, onRetry = { vm.retryControl("TFR") },
+                    )
                 }
             }
         }
@@ -64,10 +75,26 @@ fun SoundScreen(state: ReceiverState, vm: MainViewModel) {
         if (center != null || sub != null) {
             SectionCard("Speaker levels") {
                 center?.let { c ->
-                    LevelSlider("Center", state.center, c.min ?: -12, c.max ?: 12, c.step ?: 1, vm::setCenter, unit = " dB")
+                    LevelSlider(
+                        "Center", state.center, c.min ?: -12, c.max ?: 12, c.step ?: 1, vm::setCenter, unit = " dB",
+                        unavailableNote = if ("CTL" in state.unavailableControls) {
+                            "Not available. The center speaker may be off in the receiver's speaker setup."
+                        } else {
+                            null
+                        },
+                        onRetry = { vm.retryControl("CTL") },
+                    )
                 }
                 sub?.let { c ->
-                    LevelSlider("Subwoofer", state.subwoofer, c.min ?: -15, c.max ?: 12, c.step ?: 1, vm::setSubwoofer, unit = " dB")
+                    LevelSlider(
+                        "Subwoofer", state.subwoofer, c.min ?: -15, c.max ?: 12, c.step ?: 1, vm::setSubwoofer, unit = " dB",
+                        unavailableNote = if ("SWL" in state.unavailableControls) {
+                            "Not available. The subwoofer may be off in the receiver's speaker setup."
+                        } else {
+                            null
+                        },
+                        onRetry = { vm.retryControl("SWL") },
+                    )
                 }
             }
         }

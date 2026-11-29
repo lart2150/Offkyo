@@ -1,0 +1,30 @@
+# Local / personal
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Third-party binaries and data (don't redistribute)
+*.apk
+onkyo-eiscp/
+reference/devicelist/
+
+# Android / Gradle
+.gradle/
+build/
+*/build/
+local.properties
+/captures/
+/app/captures/
+.externalNativeBuild/
+.cxx/
+*.keystore
+*.jks
+*.aab
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db

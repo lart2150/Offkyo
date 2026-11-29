@@ -1,0 +1,210 @@
+package com.offkyo.remote.ui.components
+
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+@Composable
+fun SectionCard(title: String?, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    ElevatedCard(modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (title != null) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            }
+            content()
+        }
+    }
+}
+
+/** Returns a click wrapper that adds a light key-tap haptic. */
+@Composable
+fun rememberTap(): (() -> Unit) -> Unit {
+    val view = LocalView.current
+    return remember(view) { { action -> view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); action() } }
+}
+
+/** Icon button that repeats [onClick] while held (volume, D-pad). */
+@Composable
+fun RepeatIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 56.dp,
+    enabled: Boolean = true,
+    filled: Boolean = false,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val currentClick by rememberUpdatedState(onClick)
+    val view = LocalView.current
+    // True once auto-repeat has fired, so the click on release doesn't add one more step.
+    var repeated by remember { mutableStateOf(false) }
+
+    // A tap is handled by onClick (reliable even when a scroll container delays Press).
+    // Holding past 450 ms starts auto-repeat; Release or Cancel stops it.
+    LaunchedEffect(interaction) {
+        var repeatJob: Job? = null
+        interaction.interactions.collect {
+            when (it) {
+                is PressInteraction.Press -> {
+                    repeated = false
+                    repeatJob?.cancel()
+                    repeatJob = launch {
+                        delay(450)
+                        repeated = true
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        while (true) {
+                            currentClick()
+                            delay(180)
+                        }
+                    }
+                }
+                is PressInteraction.Release, is PressInteraction.Cancel -> repeatJob?.cancel()
+            }
+        }
+    }
+
+    val click = {
+        if (!repeated) {
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            currentClick()
+        }
+        repeated = false
+    }
+    val btnModifier = modifier.size(size)
+    val iconContent: @Composable () -> Unit = { Icon(icon, contentDescription, Modifier.size(size * 0.5f)) }
+    if (filled) {
+        FilledIconButton(onClick = click, modifier = btnModifier, enabled = enabled, interactionSource = interaction, content = iconContent)
+    } else {
+        FilledTonalIconButton(onClick = click, modifier = btnModifier, enabled = enabled, interactionSource = interaction, content = iconContent)
+    }
+}
+
+/** Five-way navigation pad. [onKey] receives UP/DOWN/LEFT/RIGHT/ENTER. */
+@Composable
+fun DPad(onKey: (String) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    val tap = rememberTap()
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        RepeatIconButton(Icons.Filled.KeyboardArrowUp, "Up", { onKey("UP") }, enabled = enabled, size = 64.dp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RepeatIconButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Left", { onKey("LEFT") }, enabled = enabled, size = 64.dp)
+            Spacer(Modifier.width(8.dp))
+            FilledIconButton(
+                onClick = { tap { onKey("ENTER") } },
+                enabled = enabled,
+                modifier = Modifier.size(80.dp),
+                shape = CircleShape,
+                colors = IconButtonDefaults.filledIconButtonColors(),
+            ) { Text("OK", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.width(8.dp))
+            RepeatIconButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Right", { onKey("RIGHT") }, enabled = enabled, size = 64.dp)
+        }
+        RepeatIconButton(Icons.Filled.KeyboardArrowDown, "Down", { onKey("DOWN") }, enabled = enabled, size = 64.dp)
+    }
+}
+
+/** A labelled key that sends one command. */
+@Composable
+fun KeyButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    val tap = rememberTap()
+    FilledTonalButton(onClick = { tap(onClick) }, modifier = modifier, enabled = enabled) {
+        Text(label, maxLines = 1)
+    }
+}
+
+/**
+ * Stepped slider for a signed level (tone, center, subwoofer). Shows the local value while
+ * dragging, then follows the receiver's echo.
+ */
+@Composable
+fun LevelSlider(
+    label: String,
+    value: Int?,
+    min: Int,
+    max: Int,
+    step: Int,
+    onChange: (Int) -> Unit,
+    enabled: Boolean = true,
+    unit: String = "",
+) {
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val shown = dragging?.let { snap(it, min, step) } ?: value
+    Column {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Text(
+                shown?.let { (if (it > 0) "+" else "") + it + unit } ?: "—",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            TextButton(onClick = { onChange(0) }, enabled = enabled && value != null && value != 0) { Text("0") }
+        }
+        Slider(
+            value = dragging ?: (value ?: 0).toFloat(),
+            onValueChange = {
+                val old = dragging?.let { d -> snap(d, min, step) }
+                dragging = it
+                val snapped = snap(it, min, step)
+                if (snapped != old) onChange(snapped)
+            },
+            onValueChangeFinished = { dragging = null },
+            valueRange = min.toFloat()..max.toFloat(),
+            steps = ((max - min) / step - 1).coerceAtLeast(0),
+            enabled = enabled && value != null,
+        )
+    }
+}
+
+private fun snap(v: Float, min: Int, step: Int): Int = min + ((v - min) / step).roundToInt() * step
+
+@Composable
+fun CenteredMessage(text: String, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+

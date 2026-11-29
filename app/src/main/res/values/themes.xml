@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.Offkyo" parent="android:Theme.Material.NoActionBar" />
+</resources>

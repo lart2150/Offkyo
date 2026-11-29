@@ -53,6 +53,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Called when the UI becomes visible. Reconnects to the saved receiver. */
     fun onStart() {
         started = true
+        client.enterForeground() // cancels a pending grace-period disconnect
         viewModelScope.launch {
             val r = store.saved.first() ?: return@launch
             val s = state.value
@@ -61,13 +62,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * The official app disconnects in the background too; it keeps the receiver's socket free.
-     * A rotation also stops the Activity, but the ViewModel survives it, so stay connected.
+     * Leaving the screen frees the receiver's socket after a 30 s grace period (like the official
+     * app, which disconnects in the background), so quick app switches don't reconnect. A
+     * rotation also stops the Activity, but the ViewModel survives it, so nothing changes.
      */
     fun onStop(changingConfigurations: Boolean) {
         if (changingConfigurations) return
         started = false
-        client.disconnect()
+        client.enterBackground()
     }
 
     // ---- receiver selection ---------------------------------------------------------------
@@ -136,6 +138,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setCenter(v: Int) = client.send(Commands.center(v, profile.control("Center Level")), "CTL")
     fun setSubwoofer(v: Int) = client.send(Commands.subwoofer(v, profile.control("Subwoofer Level")), "SWL")
     fun retryControl(cmd: String) = client.retryControl(cmd)
+    fun retryConnection() = client.retryNow()
     fun setPhaseMatchingBass(on: Boolean) = client.send(Commands.phaseMatchingBass(on), "PMB")
     fun setMusicOptimizer(on: Boolean) = client.send(Commands.musicOptimizer(on), "MOT")
 

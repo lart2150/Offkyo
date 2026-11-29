@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -31,6 +32,15 @@ class ReceiverClientTest {
         requeryAfterInputLateMs = 250,
         requeryAfterModeMs = 50,
         formatPollMs = 60_000, // off for most tests; the poll tests set their own
+        firstReplyTimeoutMs = 300,
+        notRespondingAfterMs = 700,
+        notRespondingRetryBaseMs = 50,
+    )
+
+    /** Short sessions so several silent retries fit in a test. */
+    private val quickSilence = fast.copy(
+        firstReplyTimeoutMs = 150, notRespondingAfterMs = 250, dropWhenQuietMs = 400,
+        pollWhenQuietMs = 150, watchdogTickMs = 50, notRespondingRetryBaseMs = 100,
     )
 
     private val fake = FakeReceiver()
@@ -462,6 +472,218 @@ class ReceiverClientTest {
             Thread.sleep(200)
             assertEquals(0x10, client.state.value.volume)
         }
+    }
+
+    // ---- leaving and returning to the app ----------------------------------------------------
+
+    @Test fun disconnectClosesTheSocketCleanly() {
+        connectAndSettle()
+        client.disconnect()
+        awaitTrue(what = "clean close seen by the receiver") { fake.cleanCloses.get() == 1 }
+    }
+
+    @Test fun returningWithinTheGracePeriodKeepsTheSameConnection() {
+        client = ReceiverClient(scope, fast.copy(backgroundGraceMs = 600))
+        connectAndSettle()
+        client.enterBackground()
+        Thread.sleep(300)
+        assertTrue(client.enterForeground())
+        Thread.sleep(600) // past the original deadline
+        assertEquals(ConnectionStatus.Connected, client.state.value.status)
+        assertEquals(1, fake.connections.get())
+        assertEquals(0, fake.cleanCloses.get())
+    }
+
+    @Test fun afterTheGracePeriodItDisconnectsCleanly() {
+        client = ReceiverClient(scope, fast.copy(backgroundGraceMs = 300))
+        connectAndSettle()
+        client.enterBackground()
+        assertEquals(ConnectionStatus.Connected, client.state.value.status) // not immediately
+        awaitState(what = "idle after grace") { it.status == ConnectionStatus.Idle }
+        awaitTrue(what = "clean close") { fake.cleanCloses.get() == 1 }
+        assertFalse("caller must reconnect", client.enterForeground())
+    }
+
+    @Test fun theFormatIsNotPolledInTheBackgroundAndIsRefreshedOnReturn() {
+        client = ReceiverClient(scope, fast.copy(formatPollMs = 100, backgroundGraceMs = 10_000))
+        fake.set("PWR", "01")
+        connectAndSettle()
+        client.enterBackground()
+        Thread.sleep(150) // let an in-flight poll land
+        val before = fake.count("IFAQSTN")
+        Thread.sleep(500)
+        assertEquals("no polling while hidden", before, fake.count("IFAQSTN"))
+        client.enterForeground()
+        awaitTrue(what = "refresh on return") { fake.count("IFAQSTN") > before }
+    }
+
+    // ---- receiver accepts TCP but doesn't answer (wedged TX-NR525, 2026-11-29) ---------------
+
+    @Test fun aReceiverThatNeverAnswersIsNotRespondingRatherThanConnected() {
+        fake.silent = true
+        client.connect("127.0.0.1", fake.port)
+        awaitTrue(what = "TCP accepted") { fake.connections.get() == 1 }
+        assertFalse(client.state.value.connected) // TCP alone isn't "connected"
+        val s = awaitState(what = "not responding") { it.status == ConnectionStatus.NotResponding }
+        assertTrue(s.lastError != null)
+        assertFalse("commands are not accepted", client.send("PWR01"))
+        // Stays "not responding" across the watchdog's reconnects instead of flipping states.
+        awaitTrue(timeoutMs = 4_000, what = "a reconnect") { fake.connections.get() >= 2 }
+        Thread.sleep(200)
+        assertEquals(ConnectionStatus.NotResponding, client.state.value.status)
+    }
+
+    @Test fun aHealthyReceiverNeverFlashesNotResponding() {
+        fake.set("PWR", "01") // on, so the format poll runs too
+        client = ReceiverClient(scope, fast.copy(formatPollMs = 200))
+        val seen = java.util.concurrent.CopyOnWriteArrayList<ConnectionStatus>()
+        val watcher = scope.launch { client.state.collect { seen += it.status } }
+        connectAndSettle()
+        Thread.sleep(fast.firstReplyTimeoutMs * 4) // well past the first-reply deadline
+        watcher.cancel()
+        assertFalse("statuses seen: $seen", ConnectionStatus.NotResponding in seen)
+    }
+
+    @Test fun goingSilentMidSessionShowsNotRespondingAndRecovers() {
+        connectAndSettle()
+        fake.silent = true
+        awaitState(what = "not responding") { it.status == ConnectionStatus.NotResponding }
+        fake.silent = false // e.g. the receiver was unplugged and came back
+        awaitState(timeoutMs = 5_000, what = "recovered") { it.connected }
+    }
+
+    @Test fun silentRetriesBackOffAndStopAfterFourUntilTheUserRetries() {
+        client = ReceiverClient(scope, quickSilence)
+        fake.silent = true
+        client.connect("127.0.0.1", fake.port)
+        val paused = awaitState(timeoutMs = 8_000, what = "retries paused") { it.retryPaused }
+        assertEquals(ConnectionStatus.NotResponding, paused.status)
+        assertEquals("first try + 4 retries", 5, fake.connections.get())
+        // Waits between connections grow (each also includes the 400 ms drop timeout).
+        val gaps = fake.connectionTimes.zipWithNext { a, b -> b - a }
+        assertTrue("gaps $gaps", gaps.zipWithNext().all { (a, b) -> b > a })
+        Thread.sleep(1_500)
+        assertEquals("no more automatic retries", 5, fake.connections.get())
+
+        fake.silent = false // the user unplugged and replugged the receiver
+        client.retryNow()
+        val s = awaitState(what = "connected after Retry now") { it.connected && it.profile != null }
+        assertFalse(s.retryPaused)
+    }
+
+    @Test fun reconnectsToAStuckReceiverProbeWithOneQueryOnly() {
+        client = ReceiverClient(scope, quickSilence)
+        fake.silent = true
+        client.connect("127.0.0.1", fake.port)
+        awaitTrue(timeoutMs = 4_000, what = "a retry") { fake.connections.get() >= 2 }
+        Thread.sleep(150)
+        assertEquals("the 7 KB profile is requested once, not on every retry", 1, fake.count("NRIQSTN"))
+        assertEquals(1, fake.count("MVLQSTN"))
+        fake.silent = false
+        // The probe (or keep-alive) is answered, then the full batch follows.
+        awaitState(timeoutMs = 4_000, what = "recovered with profile") { it.connected && it.profile != null }
+        assertEquals(2, fake.count("NRIQSTN"))
+    }
+
+    @Test fun returningToTheAppRetriesAStuckReceiverImmediately() {
+        client = ReceiverClient(scope, quickSilence.copy(notRespondingRetryBaseMs = 60_000))
+        fake.silent = true
+        client.connect("127.0.0.1", fake.port)
+        awaitState(what = "not responding") { it.status == ConnectionStatus.NotResponding }
+        Thread.sleep(700) // the silent connection has been dropped; now waiting out a 60 s backoff
+        assertEquals(1, fake.connections.get())
+        client.enterBackground()
+        fake.silent = false
+        client.enterForeground()
+        awaitState(what = "connected without waiting out the backoff") { it.connected }
+        assertEquals("a fresh connection", 2, fake.connections.get())
+    }
+
+    @Test fun noKeepAlivePollWhileTheFormatPollAlreadyProvesLiveness() {
+        client = ReceiverClient(
+            scope,
+            fast.copy(formatPollMs = 600, pollWhenQuietMs = 400, notRespondingAfterMs = 1_500, dropWhenQuietMs = 2_000),
+        )
+        fake.set("PWR", "01")
+        connectAndSettle()
+        val before = fake.count("PWRQSTN")
+        Thread.sleep(2_000)
+        assertTrue("format polled", fake.count("IFAQSTN") >= 3)
+        assertEquals("no extra keep-alive", before, fake.count("PWRQSTN"))
+    }
+
+    @Test fun aReceiverThatIgnoresTheFormatQueryStillGetsKeepAlives() {
+        client = ReceiverClient(
+            scope,
+            fast.copy(formatPollMs = 600, pollWhenQuietMs = 400, notRespondingAfterMs = 1_500, dropWhenQuietMs = 2_000),
+        )
+        fake.set("PWR", "01")
+        fake.forget("IFA") // an older model that never answers IFAQSTN
+        connectAndSettle()
+        val before = fake.count("PWRQSTN")
+        Thread.sleep(3_000)
+        assertTrue("keep-alive still sent", fake.count("PWRQSTN") > before)
+        assertEquals("no drops", 1, fake.connections.get())
+        assertEquals(ConnectionStatus.Connected, client.state.value.status)
+    }
+
+    @Test fun rotatingWhileNotRespondingDoesNotReconnect() {
+        client = ReceiverClient(scope, quickSilence.copy(notRespondingRetryBaseMs = 60_000))
+        fake.silent = true
+        client.connect("127.0.0.1", fake.port)
+        awaitState(what = "not responding") { it.status == ConnectionStatus.NotResponding }
+        Thread.sleep(700) // dropped; waiting out the backoff
+        client.enterForeground() // onStart after a rotation: never went to the background
+        Thread.sleep(300)
+        assertEquals(1, fake.connections.get())
+    }
+
+    @Test fun aReceiverThatHangsUpImmediatelyIsRetriedWithoutPausing() {
+        client = ReceiverClient(scope, quickSilence.copy(reconnectBaseMs = 20, reconnectMaxMs = 50))
+        fake.hangUpOnConnect = true // e.g. its client slots are all taken
+        client.connect("127.0.0.1", fake.port)
+        awaitTrue(timeoutMs = 5_000, what = "keeps retrying") { fake.connections.get() >= 8 }
+        assertFalse(client.state.value.retryPaused)
+        assertFalse(client.state.value.status == ConnectionStatus.NotResponding)
+    }
+
+    @Test fun aSilenceDropAlwaysLeavesNotRespondingAndTheNextTryOnlyProbes() {
+        // Equal limits: no tick can mark "not responding" before the drop, so only the drop path
+        // itself can (in production a 5 s tick often skips the 12-15 s window the same way).
+        client = ReceiverClient(
+            scope,
+            fast.copy(watchdogTickMs = 100, pollWhenQuietMs = 250, notRespondingAfterMs = 1_100, dropWhenQuietMs = 1_100, notRespondingRetryBaseMs = 200),
+        )
+        connectAndSettle()
+        fake.silent = true
+        awaitTrue(timeoutMs = 4_000, what = "reconnect after silence") { fake.connections.get() >= 2 }
+        Thread.sleep(100)
+        assertEquals(ConnectionStatus.NotResponding, client.state.value.status)
+        assertEquals("no full batch to a stuck receiver", 1, fake.count("NRIQSTN"))
+    }
+
+    @Test fun unpluggingAStuckReceiverChangesNotRespondingToReconnecting() {
+        client = ReceiverClient(scope, quickSilence)
+        fake.silent = true
+        client.connect("127.0.0.1", fake.port)
+        awaitState(what = "not responding") { it.status == ConnectionStatus.NotResponding }
+        fake.close() // now nothing accepts connections at all
+        awaitState(timeoutMs = 4_000, what = "reconnecting") { it.status == ConnectionStatus.Reconnecting }
+    }
+
+    @Test fun retryNowKeepsStateAndProbesAStillStuckReceiver() {
+        client = ReceiverClient(scope, quickSilence.copy(notRespondingRetryBaseMs = 60_000))
+        connectAndSettle()
+        fake.silent = true
+        awaitState(what = "not responding") { it.status == ConnectionStatus.NotResponding }
+        Thread.sleep(500) // dropped; in a long backoff
+        val connections = fake.connections.get()
+        client.retryNow()
+        awaitTrue(what = "retry connected") { fake.connections.get() == connections + 1 }
+        Thread.sleep(150)
+        val s = client.state.value
+        assertEquals("TX-NR525", s.profile?.model) // the card keeps the model name
+        assertEquals("probe only, no new profile request", 1, fake.count("NRIQSTN"))
     }
 
     @Test fun disconnectGoesIdleAndStaysIdle() {

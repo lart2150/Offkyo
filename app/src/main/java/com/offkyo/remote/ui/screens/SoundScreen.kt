@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.offkyo.remote.data.ConnectionStatus
 import com.offkyo.remote.data.ReceiverState
 import com.offkyo.remote.protocol.ListeningModes
 import com.offkyo.remote.ui.MainViewModel
@@ -35,7 +36,7 @@ fun SoundScreen(state: ReceiverState, vm: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (!active) {
-            CenteredMessage(if (state.connected) "The receiver is in standby." else "Not connected.")
+            CenteredMessage(if (state.connected) "The receiver is in standby." else if (state.status == ConnectionStatus.NotResponding) "The receiver isn't responding." else "Not connected.")
             return@Column
         }
 

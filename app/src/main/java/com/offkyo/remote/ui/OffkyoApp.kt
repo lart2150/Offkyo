@@ -112,6 +112,7 @@ private fun StatusChip(state: ReceiverState) {
         }
         ConnectionStatus.Connecting -> "Connecting…" to MaterialTheme.colorScheme.tertiary
         ConnectionStatus.Reconnecting -> "Reconnecting…" to MaterialTheme.colorScheme.error
+        ConnectionStatus.NotResponding -> "Not responding" to MaterialTheme.colorScheme.error
         ConnectionStatus.Idle -> "Offline" to MaterialTheme.colorScheme.outline
     }
     AssistChip(

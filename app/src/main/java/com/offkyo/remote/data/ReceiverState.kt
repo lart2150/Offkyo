@@ -5,7 +5,11 @@ import com.offkyo.remote.protocol.Codec
 import com.offkyo.remote.protocol.IscpMessage
 import com.offkyo.remote.protocol.ReceiverProfile
 
-enum class ConnectionStatus { Idle, Connecting, Connected, Reconnecting }
+/**
+ * [Connected] means the receiver is actually answering, not just that TCP connected: a wedged
+ * TX-NR525 accepts connections and then never replies. That case is [NotResponding].
+ */
+enum class ConnectionStatus { Idle, Connecting, Connected, Reconnecting, NotResponding }
 
 /**
  * Everything the app knows about the receiver. Built only from what the receiver reports:
@@ -46,6 +50,12 @@ data class ReceiverState(
      * value doesn't clear this; only a retry or a new connection does.
      */
     val unavailableControls: Set<String> = emptySet(),
+
+    /**
+     * The receiver kept accepting connections without answering, so automatic retries stopped
+     * to give it a rest. Only the user (Retry now, or returning to the app) restarts them.
+     */
+    val retryPaused: Boolean = false,
 ) {
     val connected get() = status == ConnectionStatus.Connected
     val effectiveProfile get() = profile ?: ReceiverProfile.Fallback

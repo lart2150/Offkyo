@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.offkyo.remote.data.ConnectionStatus
 import com.offkyo.remote.data.ReceiverState
 import com.offkyo.remote.protocol.ListeningModes
 import com.offkyo.remote.ui.MainViewModel
@@ -56,7 +57,7 @@ fun HomeScreen(state: ReceiverState, vm: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (!state.connected) {
-            ConnectionCard(state)
+            ConnectionCard(state, vm::retryConnection)
             return@Column
         }
         PowerCard(state, vm)
@@ -69,7 +70,28 @@ fun HomeScreen(state: ReceiverState, vm: MainViewModel) {
 }
 
 @Composable
-private fun ConnectionCard(state: ReceiverState) {
+private fun ConnectionCard(state: ReceiverState, onRetry: () -> Unit) {
+    if (state.status == ConnectionStatus.NotResponding) {
+        SectionCard(null) {
+            Text("${state.profile?.model ?: "The receiver"} isn't responding", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "It accepts the connection but doesn't answer. Older receivers' network control " +
+                    "can get stuck like this. Unplug the receiver for about 30 seconds and plug it back in.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                if (state.retryPaused) {
+                    "Offkyo stopped retrying to give the receiver a rest. Tap Retry now when it's back."
+                } else {
+                    "Offkyo retries a few times, waiting longer each time."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = onRetry) { Text("Retry now") }
+        }
+        return
+    }
     SectionCard(null) {
         Text(
             if (state.lastError != null) "Can't reach ${state.host}" else "Connecting to ${state.host ?: "receiver"}…",

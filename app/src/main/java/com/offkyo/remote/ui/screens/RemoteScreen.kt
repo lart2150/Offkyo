@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import com.offkyo.remote.data.ConnectionStatus
 import com.offkyo.remote.data.ReceiverState
 import com.offkyo.remote.ui.MainViewModel
 import com.offkyo.remote.ui.RemoteTarget
@@ -87,7 +88,7 @@ fun RemoteScreen(state: ReceiverState, vm: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (!state.connected) {
-            CenteredMessage("Not connected.")
+            CenteredMessage(if (state.status == ConnectionStatus.NotResponding) "The receiver isn't responding." else "Not connected.")
             return@Column
         }
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {

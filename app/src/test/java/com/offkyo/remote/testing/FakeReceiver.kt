@@ -47,6 +47,13 @@ class FakeReceiver(seed: ByteArray = Captures.sessionStandby) : Closeable {
 
     val received = CopyOnWriteArrayList<Received>()
     val connections = AtomicInteger()
+    val connectionTimes = CopyOnWriteArrayList<Long>()
+
+    /** Connections the client ended with a proper TCP close (end of stream, not a reset). */
+    val cleanCloses = AtomicInteger()
+
+    /** When true, every new connection is closed right away (e.g. all client slots taken). */
+    @Volatile var hangUpOnConnect = false
 
     /** When true, commands are recorded but never answered. */
     @Volatile var silent = false
@@ -104,7 +111,12 @@ class FakeReceiver(seed: ByteArray = Captures.sessionStandby) : Closeable {
         while (!server.isClosed) {
             val s = runCatching { server.accept() }.getOrNull() ?: return
             client = s
+            connectionTimes += System.currentTimeMillis()
             connections.incrementAndGet()
+            if (hangUpOnConnect) {
+                runCatching { s.close() }
+                continue
+            }
             thread(isDaemon = true, name = "fake-receiver-conn") { serve(s) }
         }
     }
@@ -116,7 +128,10 @@ class FakeReceiver(seed: ByteArray = Captures.sessionStandby) : Closeable {
             val input = s.getInputStream()
             while (true) {
                 val n = input.read(buf)
-                if (n < 0) break
+                if (n < 0) {
+                    cleanCloses.incrementAndGet()
+                    break
+                }
                 framer.feed(buf, n).forEach(::handle)
             }
         }

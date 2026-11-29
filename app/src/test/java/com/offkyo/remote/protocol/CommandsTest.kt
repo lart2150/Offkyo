@@ -14,9 +14,8 @@ class CommandsTest {
     @Test fun powerMuteAndToggles() {
         assertEquals("PWR01", Commands.power(true))
         assertEquals("PWR00", Commands.power(false))
-        assertEquals("AMT01", Commands.toggleMute(false))
-        assertEquals("AMT00", Commands.toggleMute(true))
-        assertEquals("AMT01", Commands.toggleMute(null)) // unknown: mute
+        assertEquals("AMT01", Commands.mute(true))
+        assertEquals("AMT00", Commands.mute(false))
         assertEquals("PMB01", Commands.phaseMatchingBass(true))
         assertEquals("MOT00", Commands.musicOptimizer(false))
     }

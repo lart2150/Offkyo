@@ -106,11 +106,24 @@ class ReceiverClientTest {
         assertTrue("sent $volumeSets", volumeSets.size <= 3)
     }
 
-    @Test fun repeatedStepCommandsAreNotCoalesced() {
+    @Test fun quickTapsEachSendOneStep() {
         connectAndSettle()
-        repeat(5) { client.send("MVLUP") }
+        repeat(5) {
+            assertTrue(client.step("MVLUP"))
+            Thread.sleep(60) // fast human tapping is still slower than the send spacing
+        }
         awaitState(what = "volume +5") { it.volume == 0x24 + 5 }
         assertEquals(5, fake.count("MVLUP"))
+    }
+
+    @Test fun heldStepCommandsDontBuildABacklog() {
+        connectAndSettle()
+        // A held key repeats far faster than commands can be sent.
+        val accepted = (1..30).count { client.step("MVLUP") }
+        Thread.sleep(500)
+        val sent = fake.count("MVLUP")
+        assertTrue("accepted=$accepted sent=$sent", sent <= ReceiverClient.MAX_QUEUED_STEPS + 1)
+        assertEquals(sent, accepted)
     }
 
     // ---- inbound messages are state ------------------------------------------------------
@@ -161,6 +174,23 @@ class ReceiverClientTest {
         assertEquals(1, fake.count("NRIQSTN")) // profile isn't re-fetched
     }
 
+    @Test fun noDuplicateQueryBurstWhenConnectingToAReceiverThatIsAlreadyOn() {
+        fake.set("PWR", "01")
+        connectAndSettle()
+        Thread.sleep(fast.requeryAfterInputLateMs + 200)
+        for (q in listOf("MVLQSTN", "SLIQSTN", "LMDQSTN", "IFAQSTN")) assertEquals(q, 1, fake.count(q))
+    }
+
+    @Test fun delayedQueriesFromAnOldSessionAreCancelled() {
+        connectAndSettle()
+        client.send("SLI24", "SLI") // schedules LMD/IFA re-queries
+        awaitState(what = "input FM") { it.input == "24" }
+        client.disconnect()
+        connectAndSettle()
+        Thread.sleep(fast.requeryAfterInputLateMs + 200)
+        assertEquals("one IFA query per session", 2, fake.count("IFAQSTN"))
+    }
+
     @Test fun inputChangeRequeriesModeAndFormatTwice() {
         connectAndSettle()
         client.send("SLI24", "SLI")
@@ -178,6 +208,8 @@ class ReceiverClientTest {
 
     @Test fun explicitNaMarksModeRejectedForTheCurrentFormat() {
         connectAndSettle()
+        fake.change(pcmStereo)
+        awaitState(what = "PCM format") { it.formatKey == "PCM 2.0 ch" }
         client.selectListeningMode("40")
         val s = awaitState(what = "40 rejected") { it.isModeRejected("40") }
         assertEquals("01", s.listeningMode) // N/A doesn't change the mode
@@ -186,12 +218,36 @@ class ReceiverClientTest {
 
     @Test fun acceptingAModeLaterClearsItsRejection() {
         connectAndSettle()
+        fake.change(pcmStereo)
+        awaitState(what = "PCM format") { it.formatKey == "PCM 2.0 ch" }
         fake.acceptedModes = emptySet()
         client.selectListeningMode("82")
         awaitState(what = "82 rejected") { it.isModeRejected("82") }
         fake.acceptedModes = setOf("82") // e.g. a different signal now
         client.selectListeningMode("82")
         awaitState(what = "82 accepted") { it.listeningMode == "82" && !it.isModeRejected("82") }
+    }
+
+    @Test fun naWithAnUnknownFormatIsNotLearned() {
+        val s0 = connectAndSettle()
+        assertEquals("", s0.formatKey) // standby capture: IFAN/A
+        client.selectListeningMode("40")
+        awaitTrue(what = "LMD40 answered") { fake.count("LMD40") == 1 }
+        Thread.sleep(200)
+        assertTrue(client.state.value.rejectedModes.isEmpty())
+    }
+
+    @Test fun quickSuccessiveTapsBlameTheModeThatWasActuallyRejected() {
+        connectAndSettle()
+        fake.change(pcmStereo)
+        awaitState(what = "PCM format") { it.formatKey == "PCM 2.0 ch" }
+        fake.replyDelayMs = 150 // N/A for the first tap arrives after the second is sent
+        client.selectListeningMode("07") // Mono Movie: N/A on this unit
+        awaitTrue(what = "LMD07 on the wire") { fake.count("LMD07") == 1 }
+        client.selectListeningMode("00") // Stereo: accepted
+        val s = awaitState(what = "stereo selected") { it.listeningMode == "00" }
+        assertTrue("07 rejected", s.isModeRejected("07"))
+        assertFalse("00 not rejected", s.isModeRejected("00"))
     }
 
     @Test fun timeoutWithoutReplyDoesNotRejectTheMode() {
@@ -250,6 +306,16 @@ class ReceiverClientTest {
         assertTrue(s.isModeRejected("40"))
     }
 
+    @Test fun rejectionsAreForgottenWhenSwitchingToAnotherReceiver() {
+        connectAndSettle()
+        fake.change(pcmStereo)
+        awaitState(what = "PCM format") { it.formatKey == "PCM 2.0 ch" }
+        client.selectListeningMode("40")
+        awaitState(what = "40 rejected") { it.rejectedModes.isNotEmpty() }
+        client.connect("127.0.0.2", fake.port) // a different receiver
+        assertTrue(client.state.value.rejectedModes.isEmpty())
+    }
+
     // ---- receivers without NRI ------------------------------------------------------------
 
     @Test fun worksWithTheFallbackProfileWhenNriIsNeverAnswered() {
@@ -280,6 +346,15 @@ class ReceiverClientTest {
         fake.silent = true
         awaitTrue(what = "keep-alive poll") { fake.count("PWRQSTN") > pollsBefore }
         awaitTrue(timeoutMs = 4_000, what = "reconnect after silence") { fake.connections.get() >= 2 }
+    }
+
+    @Test fun aStuckPartialPacketCountsAsSilenceSoTheWatchdogReconnects() {
+        connectAndSettle()
+        // Plausible header announcing 30 000 bytes that never come: later replies get swallowed.
+        val header = "ISCP".toByteArray() + java.nio.ByteBuffer.allocate(12).putInt(16).putInt(30_000).put(1).array()
+        fake.pushRaw(header + "!1MVL".toByteArray())
+        awaitTrue(timeoutMs = 4_000, what = "reconnect") { fake.connections.get() >= 2 }
+        awaitState(what = "working again") { it.connected && it.profile != null }
     }
 
     @Test fun disconnectGoesIdleAndStaysIdle() {

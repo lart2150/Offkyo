@@ -51,6 +51,9 @@ class FakeReceiver(seed: ByteArray = Captures.sessionStandby) : Closeable {
     /** When true, commands are recorded but never answered. */
     @Volatile var silent = false
 
+    /** Delay before each reply, to make replies overlap later commands. */
+    @Volatile var replyDelayMs = 0L
+
     /** Listening modes the TX-NR525 accepted with an analog 2.0 signal (PROTOCOL.md §6.1). */
     @Volatile var acceptedModes: Set<String> = setOf(
         "00", "01", "03", "05", "06", "08", "09", "0A", "0B", "0C", "0D", "0E", "0F", "13", "80", "81", "82", "83", "86",
@@ -116,6 +119,7 @@ class FakeReceiver(seed: ByteArray = Captures.sessionStandby) : Closeable {
     private fun handle(msg: IscpMessage) {
         received += Received(msg.toString(), System.nanoTime())
         if (silent) return
+        if (replyDelayMs > 0) Thread.sleep(replyDelayMs)
         val (cmd, p) = msg.cmd to msg.param
         when {
             p == "QSTN" -> values[cmd]?.let { reply(cmd, it) }

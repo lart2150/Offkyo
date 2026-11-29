@@ -66,8 +66,14 @@ class IscpFramer {
             }
             val headerSize = readInt(pos + 4)
             val dataSize = readInt(pos + 8)
-            // Bounds keep headerSize + dataSize from overflowing on corrupt input.
-            if (headerSize !in 16..64 || dataSize !in 0..(1 shl 20)) {
+            // Sanity-check the header before trusting its size: a bogus size would otherwise
+            // swallow every real packet after it. The NRI reply (~7 KB) is the largest seen.
+            if (headerSize !in 16..64 || dataSize !in 0..MAX_DATA_SIZE || buf[pos + 12].toInt() != 1) {
+                pos++
+                continue
+            }
+            // Every ISCP payload starts with '!'; check it as soon as that byte has arrived.
+            if (len - pos > headerSize && buf[pos + headerSize] != '!'.code.toByte()) {
                 pos++
                 continue
             }
@@ -88,5 +94,9 @@ class IscpFramer {
 
     private fun ensureCapacity(n: Int) {
         if (n > buf.size) buf = buf.copyOf(maxOf(n, buf.size * 2))
+    }
+
+    companion object {
+        const val MAX_DATA_SIZE = 64 * 1024
     }
 }

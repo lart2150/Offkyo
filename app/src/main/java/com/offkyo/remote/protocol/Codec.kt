@@ -43,8 +43,12 @@ data class AudioInfo(
     val listeningMode: String,
     val outputChannels: String,
 ) {
-    /** Key for caching which listening modes this signal format accepts. */
-    val formatKey: String get() = "$format $inputChannels".trim()
+    /**
+     * Key for caching which listening modes this signal format accepts. Digital signals have a
+     * format (`PCM 2.0 ch`); analog ones report only the input (`Analog,,,,…`), so use that.
+     */
+    val formatKey: String
+        get() = if (format.isNotBlank()) "$format $inputChannels".trim() else input.trim()
 
     companion object {
         fun parse(param: String): AudioInfo? {

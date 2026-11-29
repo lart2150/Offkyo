@@ -33,8 +33,9 @@ import java.net.Socket
  * One persistent eISCP TCP connection with automatic reconnect.
  *
  * - A reader frames packets and applies every message to [state].
- * - A writer sends queued commands at least 100 ms apart. Slider commands are coalesced
- *   by key so only the latest value goes out.
+ * - A writer sends queued commands at least [Timing.sendSpacingMs] apart. Slider commands are
+ *   coalesced by key so only the latest value goes out; step commands are capped so a held
+ *   key can't build a backlog.
  * - CEC commands (`CTV`, `CDV`) never get a reply; nothing here waits for one.
  */
 class ReceiverClient(
@@ -46,7 +47,7 @@ class ReceiverClient(
         val connectTimeoutMs: Int = 4_000,
         /** Minimum gap between outgoing packets (PROTOCOL.md §1.2). */
         val sendSpacingMs: Long = 100,
-        /** How long to wait for an `LMD` answer after a direct mode selection. */
+        /** How long a sent `LMD<code>` waits for its answer before it's forgotten. */
         val modeConfirmTimeoutMs: Long = 2_500,
         val watchdogTickMs: Long = 5_000,
         /** Poll `PWRQSTN` when nothing has arrived for this long. */
@@ -65,15 +66,20 @@ class ReceiverClient(
 
     private val outbox = Outbox()
     private var session: Job? = null
-    @Volatile private var pendingMode: PendingMode? = null
-    @Volatile private var pendingModeJob: Job? = null
+
+    /** Direct mode selections actually written to the socket and not yet answered, oldest first. */
+    private val sentModes = ArrayDeque<SentMode>()
     private val delayedQueries = mutableMapOf<String, Job>()
 
     @Volatile private var lastRx = 0L
 
     fun connect(host: String, port: Int = Iscp.DEFAULT_PORT) {
         stopSession()
-        _state.update { ReceiverState(status = ConnectionStatus.Connecting, host = host, rejectedModes = it.rejectedModes) }
+        _state.update {
+            // What one receiver rejects says nothing about another.
+            val keep = if (it.host == host) it.rejectedModes else emptyMap()
+            ReceiverState(status = ConnectionStatus.Connecting, host = host, rejectedModes = keep)
+        }
         session = scope.launch(Dispatchers.IO) { runSession(host, port) }
     }
 
@@ -85,39 +91,39 @@ class ReceiverClient(
     private fun stopSession() {
         session?.cancel()
         session = null
+        resetSessionState()
+    }
+
+    /** Clears everything that belongs to one connection: queue, unanswered modes, timers. */
+    private fun resetSessionState() {
         outbox.clear()
-        clearPendingMode()
-    }
-
-    /**
-     * Queue a raw command such as `PWR01`. Commands with the same [coalesceKey] replace each other.
-     * Returns false (and drops the command) when not connected.
-     */
-    fun send(command: String, coalesceKey: String? = null): Boolean {
-        if (_state.value.status != ConnectionStatus.Connected) return false
-        outbox.offer(command, coalesceKey)
-        return true
-    }
-
-    /**
-     * Select a listening mode directly. The TX-NR525 answers a mode it can't use with an
-     * explicit `LMDN/A` (PROTOCOL.md §6.1); only that marks the mode as rejected for the
-     * current signal format. A timeout or a different code is not evidence of rejection.
-     */
-    fun selectListeningMode(code: String) {
-        if (!send(Commands.listeningMode(code), coalesceKey = "LMD")) return
-        pendingMode = PendingMode(code, _state.value.formatKey)
-        pendingModeJob?.cancel()
-        pendingModeJob = scope.launch {
-            delay(timing.modeConfirmTimeoutMs)
-            if (pendingMode?.code == code) pendingMode = null
+        synchronized(sentModes) { sentModes.clear() }
+        synchronized(delayedQueries) {
+            delayedQueries.values.forEach { it.cancel() }
+            delayedQueries.clear()
         }
     }
 
-    private fun clearPendingMode() {
-        pendingModeJob?.cancel()
-        pendingModeJob = null
-        pendingMode = null
+    /**
+     * Queue a raw command such as `PWR01`. Commands with the same [coalesceKey] replace each
+     * other. At most [maxQueued] identical commands may wait (for step commands like `MVLUP`).
+     * Returns false (and drops the command) when not connected or over the cap.
+     */
+    fun send(command: String, coalesceKey: String? = null, maxQueued: Int? = null): Boolean {
+        if (_state.value.status != ConnectionStatus.Connected) return false
+        return outbox.offer(command, coalesceKey, maxQueued)
+    }
+
+    /** One volume step. Capped so holding a key or button stops promptly on release. */
+    fun step(command: String) = send(command, maxQueued = MAX_QUEUED_STEPS)
+
+    /**
+     * Select a listening mode directly. The TX-NR525 answers a mode it can't use with an
+     * explicit `LMDN/A` (PROTOCOL.md §6.1). Each N/A is matched to the oldest selection that
+     * was actually sent, so quick successive taps blame the right mode.
+     */
+    fun selectListeningMode(code: String) {
+        send(Commands.listeningMode(code), coalesceKey = "LMD")
     }
 
     private suspend fun runSession(host: String, port: Int) {
@@ -132,7 +138,7 @@ class ReceiverClient(
                     socket.keepAlive = true
                     attempt = 0
                     lastRx = System.currentTimeMillis()
-                    outbox.clear()
+                    resetSessionState()
                     _state.update { it.copy(status = ConnectionStatus.Connected, lastError = null) }
                     coroutineScope {
                         // Blocking socket reads ignore cancellation; closing the socket unblocks them.
@@ -163,8 +169,10 @@ class ReceiverClient(
         while (true) {
             val n = input.read(buf)
             if (n < 0) throw EOFException("Receiver closed the connection")
-            lastRx = System.currentTimeMillis()
-            for (msg in framer.feed(buf, n)) onMessage(msg)
+            val messages = framer.feed(buf, n)
+            // Only complete messages count as signs of life; a stuck partial packet must not.
+            if (messages.isNotEmpty()) lastRx = System.currentTimeMillis()
+            messages.forEach(::onMessage)
         }
     }
 
@@ -173,6 +181,7 @@ class ReceiverClient(
             val cmd = outbox.take()
             output.write(Iscp.encode(cmd))
             output.flush()
+            recordIfModeSelection(cmd)
             delay(timing.sendSpacingMs)
         }
     }
@@ -183,7 +192,7 @@ class ReceiverClient(
             delay(timing.watchdogTickMs)
             val quiet = System.currentTimeMillis() - lastRx
             if (quiet > timing.dropWhenQuietMs) throw IOException("Receiver stopped responding")
-            if (quiet > timing.pollWhenQuietMs) outbox.offer("PWRQSTN", "PWRQSTN")
+            if (quiet > timing.pollWhenQuietMs) outbox.offer("PWRQSTN", "PWRQSTN", null)
         }
     }
 
@@ -194,75 +203,106 @@ class ReceiverClient(
         val after = _state.value
 
         when (msg.cmd) {
-            "PWR" -> if (after.power == true && before.power != true) queryAll(includeProfile = false)
-            "SLI" -> if (after.input != before.input) {
+            // Only a real standby → on transition; the first reply after connecting isn't one.
+            "PWR" -> if (before.power == false && after.power == true) queryAll(includeProfile = false)
+            "SLI" -> if (before.input != null && after.input != before.input) {
                 // The signal format (and possibly the mode) changes after an input switch.
                 queryLater("LMDQSTN", timing.requeryAfterInputMs)
                 queryLater("IFAQSTN", timing.requeryAfterInputMs)
                 queryLater("IFAQSTN#2", timing.requeryAfterInputLateMs)
             }
             "LMD" -> {
-                checkPendingMode(msg.param)
-                if (after.listeningMode != before.listeningMode) queryLater("IFAQSTN", timing.requeryAfterModeMs)
+                answerSentMode(msg.param)
+                if (before.listeningMode != null && after.listeningMode != before.listeningMode) {
+                    queryLater("IFAQSTN", timing.requeryAfterModeMs)
+                }
             }
         }
     }
 
-    private fun checkPendingMode(reported: String) {
-        val pending = pendingMode ?: return
-        when {
-            reported == Codec.NA -> markModeRejected(pending)
-            reported.equals(pending.code, ignoreCase = true) -> _state.update { s ->
-                val set = s.rejectedModes[pending.format].orEmpty() - pending.code
-                s.copy(rejectedModes = s.rejectedModes + (pending.format to set))
-            }
-            // A different code is an earlier echo or a push; keep waiting for our answer.
-            else -> return
-        }
-        clearPendingMode()
+    // ---- listening-mode answers ---------------------------------------------------------
+
+    private fun recordIfModeSelection(cmd: String) {
+        if (cmd.length != 5 || !cmd.startsWith("LMD")) return
+        val code = cmd.substring(3)
+        if (code.toIntOrNull(16) == null) return
+        synchronized(sentModes) { sentModes.addLast(SentMode(code, _state.value.formatKey, System.currentTimeMillis())) }
     }
 
-    private fun markModeRejected(p: PendingMode) {
-        Log.i(TAG, "listening mode ${p.code} rejected for format '${p.format}'")
-        _state.update { s ->
-            val set = s.rejectedModes[p.format].orEmpty() + p.code
-            s.copy(rejectedModes = s.rejectedModes + (p.format to set))
+    private fun answerSentMode(reported: String) {
+        val now = System.currentTimeMillis()
+        val (rejected, accepted) = synchronized(sentModes) {
+            sentModes.removeAll { now - it.sentAt > timing.modeConfirmTimeoutMs }
+            when {
+                reported == Codec.NA -> sentModes.removeFirstOrNull() to null
+                else -> {
+                    val i = sentModes.indexOfFirst { it.code.equals(reported, ignoreCase = true) }
+                    if (i < 0) {
+                        null to null // an unrelated push or a late echo
+                    } else {
+                        val hit = sentModes[i]
+                        repeat(i + 1) { sentModes.removeFirst() } // older ones were superseded
+                        null to hit
+                    }
+                }
+            }
+        }
+        // An unknown format (no IFA yet, no signal) can't be told apart from others; don't learn from it.
+        rejected?.takeIf { it.format.isNotEmpty() }?.let { r ->
+            Log.i(TAG, "listening mode ${r.code} rejected for format '${r.format}'")
+            _state.update { s -> s.copy(rejectedModes = s.rejectedModes + (r.format to (s.rejectedModes[r.format].orEmpty() + r.code))) }
+        }
+        accepted?.let { a ->
+            _state.update { s ->
+                val set = s.rejectedModes[a.format] ?: return@update s
+                s.copy(rejectedModes = s.rejectedModes + (a.format to (set - a.code)))
+            }
         }
     }
+
+    // ---- follow-up queries --------------------------------------------------------------
 
     private fun queryLater(key: String, delayMs: Long) {
-        delayedQueries[key]?.cancel()
-        delayedQueries[key] = scope.launch {
-            delay(delayMs)
-            send(key.substringBefore('#'), coalesceKey = key.substringBefore('#'))
+        val cmd = key.substringBefore('#')
+        synchronized(delayedQueries) {
+            delayedQueries[key]?.cancel()
+            delayedQueries[key] = scope.launch {
+                delay(delayMs)
+                send(cmd, coalesceKey = cmd)
+            }
         }
     }
 
     private fun queryAll(includeProfile: Boolean) {
-        if (includeProfile) outbox.offer("NRIQSTN", "NRIQSTN")
-        INITIAL_QUERIES.forEach { outbox.offer(it, it) }
+        if (includeProfile) outbox.offer("NRIQSTN", "NRIQSTN", null)
+        INITIAL_QUERIES.forEach { outbox.offer(it, it, null) }
     }
 
-    private data class PendingMode(val code: String, val format: String)
+    private data class SentMode(val code: String, val format: String, val sentAt: Long)
 
-    /** FIFO with per-key coalescing: a new command replaces any queued one with the same key. */
+    /**
+     * FIFO with per-key coalescing (a new command replaces a queued one with the same key)
+     * and an optional cap on identical queued commands.
+     */
     private class Outbox {
         private val lock = Any()
         private val queue = ArrayDeque<Pair<String?, String>>()
         private val signal = Channel<Unit>(Channel.CONFLATED)
 
-        fun offer(command: String, key: String?) {
+        fun offer(command: String, key: String?, maxQueued: Int?): Boolean {
             synchronized(lock) {
                 if (key != null) {
                     val i = queue.indexOfFirst { it.first == key }
                     if (i >= 0) {
                         queue[i] = key to command
-                        return
+                        return true
                     }
                 }
+                if (maxQueued != null && queue.count { it.second == command } >= maxQueued) return false
                 queue.addLast(key to command)
             }
             signal.trySend(Unit)
+            return true
         }
 
         suspend fun take(): String {
@@ -277,6 +317,9 @@ class ReceiverClient(
 
     companion object {
         private const val TAG = "Offkyo"
+
+        /** Enough to buffer quick taps, small enough that a held key stops within ~0.3 s. */
+        internal const val MAX_QUEUED_STEPS = 2
 
         internal val INITIAL_QUERIES = listOf(
             "PWRQSTN", "MVLQSTN", "AMTQSTN", "SLIQSTN", "LMDQSTN", "IFAQSTN",

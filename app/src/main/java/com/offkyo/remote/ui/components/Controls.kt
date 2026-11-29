@@ -30,6 +30,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -171,8 +172,8 @@ fun LevelSlider(
     enabled: Boolean = true,
     unit: String = "",
 ) {
-    var dragging by remember { mutableStateOf<Float?>(null) }
-    val shown = dragging?.let { snap(it, min, step) } ?: value
+    val slider = rememberSliderHold(value)
+    val shown = slider.dragging?.let { snap(it, min, step) } ?: slider.held ?: value
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
@@ -184,19 +185,49 @@ fun LevelSlider(
             TextButton(onClick = { onChange(0) }, enabled = enabled && value != null && value != 0) { Text("0") }
         }
         Slider(
-            value = dragging ?: (value ?: 0).toFloat(),
+            value = slider.dragging ?: (slider.held ?: value ?: 0).toFloat(),
             onValueChange = {
-                val old = dragging?.let { d -> snap(d, min, step) }
-                dragging = it
+                val old = slider.dragging?.let { d -> snap(d, min, step) }
+                slider.dragging = it
                 val snapped = snap(it, min, step)
                 if (snapped != old) onChange(snapped)
             },
-            onValueChangeFinished = { dragging = null },
+            onValueChangeFinished = { slider.release { snap(it, min, step) } },
             valueRange = min.toFloat()..max.toFloat(),
             steps = ((max - min) / step - 1).coerceAtLeast(0),
             enabled = enabled && value != null,
         )
     }
+}
+
+/**
+ * Slider state that follows the finger while dragging and, after release, keeps showing the
+ * value sent until the receiver echoes it (or [holdMs] passes), so the thumb doesn't snap back.
+ */
+@Stable
+class SliderHold {
+    var dragging by mutableStateOf<Float?>(null)
+    var held by mutableStateOf<Int?>(null)
+
+    fun release(toValue: (Float) -> Int) {
+        held = dragging?.let(toValue)
+        dragging = null
+    }
+}
+
+@Composable
+fun rememberSliderHold(reported: Int?, holdMs: Long = 1_500): SliderHold {
+    val hold = remember { SliderHold() }
+    LaunchedEffect(reported, hold.held) {
+        if (hold.held != null && reported == hold.held) hold.held = null
+    }
+    LaunchedEffect(hold.held) {
+        if (hold.held != null) {
+            delay(holdMs)
+            hold.held = null
+        }
+    }
+    return hold
 }
 
 private fun snap(v: Float, min: Int, step: Int): Int = min + ((v - min) / step).roundToInt() * step

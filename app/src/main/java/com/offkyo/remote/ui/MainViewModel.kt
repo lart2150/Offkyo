@@ -1,6 +1,7 @@
 package com.offkyo.remote.ui
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.offkyo.remote.data.ConnectionStatus
@@ -8,6 +9,7 @@ import com.offkyo.remote.data.ReceiverClient
 import com.offkyo.remote.data.ReceiverState
 import com.offkyo.remote.data.SavedReceiver
 import com.offkyo.remote.data.SavedReceiverStore
+import com.offkyo.remote.data.ToggleIntent
 import com.offkyo.remote.protocol.Commands
 import com.offkyo.remote.protocol.DiscoveredReceiver
 import com.offkyo.remote.protocol.Discovery
@@ -56,8 +58,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** The official app disconnects in the background too; it keeps the receiver's socket free. */
-    fun onStop() {
+    /**
+     * The official app disconnects in the background too; it keeps the receiver's socket free.
+     * A rotation also stops the Activity, but the ViewModel survives it, so stay connected.
+     */
+    fun onStop(changingConfigurations: Boolean) {
+        if (changingConfigurations) return
         started = false
         client.disconnect()
     }
@@ -103,10 +109,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val profile get() = state.value.effectiveProfile
 
     fun setPower(on: Boolean) = client.send(Commands.power(on), "PWR")
-    fun volumeUp() = client.send(Commands.VOLUME_UP)
-    fun volumeDown() = client.send(Commands.VOLUME_DOWN)
+    fun volumeUp() = client.step(Commands.VOLUME_UP)
+    fun volumeDown() = client.step(Commands.VOLUME_DOWN)
     fun setVolume(v: Int) = client.send(Commands.volume(v, profile.mainVolumeMax), "MVL")
-    fun toggleMute() = client.send(Commands.toggleMute(state.value.muted), "AMT")
+
+    private val muteIntent = ToggleIntent { SystemClock.elapsedRealtime() }
+
+    /** Same coalesce key, so a quick second tap replaces the first: net "no change". */
+    fun toggleMute() = client.send(Commands.mute(muteIntent.next(state.value.muted)), "AMT")
     fun selectInput(id: String) = client.send(Commands.input(id), "SLI")
 
     fun selectListeningMode(code: String) = client.selectListeningMode(code)

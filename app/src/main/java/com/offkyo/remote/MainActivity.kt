@@ -28,7 +28,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        viewModel.onStop()
+        viewModel.onStop(isChangingConfigurations)
     }
 
     /** Phone volume keys step the receiver's volume while connected, like the official app. */

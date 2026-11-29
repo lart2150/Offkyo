@@ -42,6 +42,7 @@ import com.offkyo.remote.protocol.ListeningModes
 import com.offkyo.remote.ui.MainViewModel
 import com.offkyo.remote.ui.components.RepeatIconButton
 import com.offkyo.remote.ui.components.SectionCard
+import com.offkyo.remote.ui.components.rememberSliderHold
 import com.offkyo.remote.ui.components.rememberTap
 import kotlin.math.roundToInt
 
@@ -121,8 +122,8 @@ private fun PowerCard(state: ReceiverState, vm: MainViewModel) {
 @Composable
 private fun VolumeCard(state: ReceiverState, vm: MainViewModel) {
     val max = state.effectiveProfile.mainVolumeMax
-    var dragging by remember { mutableStateOf<Float?>(null) }
-    val shown = dragging?.roundToInt() ?: state.volume
+    val slider = rememberSliderHold(state.volume)
+    val shown = slider.dragging?.roundToInt() ?: slider.held ?: state.volume
     val muted = state.muted == true
 
     SectionCard("Volume") {
@@ -141,13 +142,13 @@ private fun VolumeCard(state: ReceiverState, vm: MainViewModel) {
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Slider(
-                value = dragging ?: (state.volume ?: 0).toFloat(),
+                value = slider.dragging ?: (slider.held ?: state.volume ?: 0).toFloat(),
                 onValueChange = {
-                    val old = dragging?.roundToInt()
-                    dragging = it
+                    val old = slider.dragging?.roundToInt()
+                    slider.dragging = it
                     if (it.roundToInt() != old) vm.setVolume(it.roundToInt())
                 },
-                onValueChangeFinished = { dragging = null },
+                onValueChangeFinished = { slider.release { it.roundToInt() } },
                 valueRange = 0f..max.toFloat(),
                 enabled = state.volume != null,
                 modifier = Modifier.weight(1f),

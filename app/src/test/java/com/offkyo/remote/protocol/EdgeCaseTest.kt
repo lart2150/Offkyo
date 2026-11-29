@@ -40,6 +40,22 @@ class EdgeCaseTest {
         assertEquals(listOf("AMT01"), IscpFramer().feed(stream, stream.size).map { it.toString() })
     }
 
+    private fun header(dataSize: Int, version: Int = 1) =
+        "ISCP".toByteArray() + java.nio.ByteBuffer.allocate(12).putInt(16).putInt(dataSize).put(version.toByte()).array()
+
+    @Test fun framerRejectsImplausibleHeadersInsteadOfSwallowingLaterPackets() {
+        val good = receiverPacket("MVL28") + receiverPacket("AMT01")
+        val cases = mapOf(
+            "payload not starting with '!'" to header(30_000) + "xx".toByteArray(),
+            "data size over 64 KiB" to header(0x0F0000) + "!1".toByteArray(),
+            "wrong version byte" to header(10, version = 7) + "!1PWR01\n".toByteArray(),
+        )
+        for ((what, junk) in cases) {
+            val stream = junk + good
+            assertEquals(what, listOf("MVL28", "AMT01"), IscpFramer().feed(stream, stream.size).map { it.toString() })
+        }
+    }
+
     @Test fun framerGrowsForLargePackets() {
         val big = receiverPacket("NRI" + "x".repeat(40_000))
         assertEquals(40_000, IscpFramer().feed(big, big.size).single().param.length)
@@ -91,7 +107,8 @@ class EdgeCaseTest {
         assertNull(AudioInfo.parse("N/A"))
         val a = AudioInfo.parse("Analog,,,,Direct,2.0 ch,")!! // real reply with no signal
         assertEquals("Analog", a.input)
-        assertEquals("", a.formatKey)
+        assertEquals("Analog", a.formatKey) // no format field: keyed by input instead
+        assertEquals("", AudioInfo.parse(",,,,,")!!.formatKey)
         assertEquals("", AudioInfo.parse("HDMI 1")!!.outputChannels)
     }
 

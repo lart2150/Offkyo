@@ -13,8 +13,7 @@ object Commands {
     /** Absolute volume as 2-digit hex, clamped to 0..[max] (the profile's raw volume range). */
     fun volume(value: Int, max: Int) = "MVL" + Codec.hex2(value.coerceIn(0, max.coerceIn(0, 0xFF)))
 
-    /** Toggle based on what the receiver last reported; unknown counts as not muted. */
-    fun toggleMute(currentlyMuted: Boolean?) = if (currentlyMuted == true) "AMT00" else "AMT01"
+    fun mute(on: Boolean) = if (on) "AMT01" else "AMT00"
 
     fun input(selectorId: String) = "SLI" + selectorId.trim().uppercase().padStart(2, '0')
 

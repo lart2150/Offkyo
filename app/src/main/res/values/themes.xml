@@ -1,3 +1,5 @@
 <resources>
-    <style name="Theme.Offkyo" parent="android:Theme.Material.NoActionBar" />
+    <!-- Window theme under Compose. Light here, dark in values-night, so the window
+         background matches the system setting from the very first frame. -->
+    <style name="Theme.Offkyo" parent="android:Theme.Material.Light.NoActionBar" />
 </resources>

@@ -2,6 +2,7 @@ package com.offkyo.remote.data
 
 import android.util.Log
 import com.offkyo.remote.protocol.Codec
+import com.offkyo.remote.protocol.Commands
 import com.offkyo.remote.protocol.Iscp
 import com.offkyo.remote.protocol.IscpFramer
 import com.offkyo.remote.protocol.IscpMessage
@@ -36,7 +37,29 @@ import java.net.Socket
  *   by key so only the latest value goes out.
  * - CEC commands (`CTV`, `CDV`) never get a reply; nothing here waits for one.
  */
-class ReceiverClient(private val scope: CoroutineScope) {
+class ReceiverClient(
+    private val scope: CoroutineScope,
+    private val timing: Timing = Timing(),
+) {
+    /** All protocol timings, injectable so tests can run them fast. */
+    data class Timing(
+        val connectTimeoutMs: Int = 4_000,
+        /** Minimum gap between outgoing packets (PROTOCOL.md §1.2). */
+        val sendSpacingMs: Long = 100,
+        /** How long to wait for an `LMD` answer after a direct mode selection. */
+        val modeConfirmTimeoutMs: Long = 2_500,
+        val watchdogTickMs: Long = 5_000,
+        /** Poll `PWRQSTN` when nothing has arrived for this long. */
+        val pollWhenQuietMs: Long = 5_000,
+        /** Drop the connection when nothing has arrived for this long. */
+        val dropWhenQuietMs: Long = 15_000,
+        val reconnectBaseMs: Long = 1_000,
+        val reconnectMaxMs: Long = 10_000,
+        val requeryAfterInputMs: Long = 1_500,
+        val requeryAfterInputLateMs: Long = 4_000,
+        val requeryAfterModeMs: Long = 800,
+    )
+
     private val _state = MutableStateFlow(ReceiverState())
     val state: StateFlow<ReceiverState> = _state.asStateFlow()
 
@@ -82,11 +105,11 @@ class ReceiverClient(private val scope: CoroutineScope) {
      * current signal format. A timeout or a different code is not evidence of rejection.
      */
     fun selectListeningMode(code: String) {
-        if (!send("LMD$code", coalesceKey = "LMD")) return
+        if (!send(Commands.listeningMode(code), coalesceKey = "LMD")) return
         pendingMode = PendingMode(code, _state.value.formatKey)
         pendingModeJob?.cancel()
         pendingModeJob = scope.launch {
-            delay(MODE_CONFIRM_TIMEOUT_MS)
+            delay(timing.modeConfirmTimeoutMs)
             if (pendingMode?.code == code) pendingMode = null
         }
     }
@@ -102,7 +125,7 @@ class ReceiverClient(private val scope: CoroutineScope) {
         while (scope.isActive) {
             try {
                 Socket().use { socket ->
-                    socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                    socket.connect(InetSocketAddress(host, port), timing.connectTimeoutMs)
                     // connect() ignores cancellation; a superseded session must not touch state.
                     currentCoroutineContext().ensureActive()
                     socket.tcpNoDelay = true
@@ -130,7 +153,7 @@ class ReceiverClient(private val scope: CoroutineScope) {
                 _state.update { it.copy(status = ConnectionStatus.Reconnecting, lastError = e.message ?: e.javaClass.simpleName) }
             }
             attempt++
-            delay(minOf(1_000L * attempt, 10_000L))
+            delay(minOf(timing.reconnectBaseMs * attempt, timing.reconnectMaxMs))
         }
     }
 
@@ -150,17 +173,17 @@ class ReceiverClient(private val scope: CoroutineScope) {
             val cmd = outbox.take()
             output.write(Iscp.encode(cmd))
             output.flush()
-            delay(SEND_SPACING_MS)
+            delay(timing.sendSpacingMs)
         }
     }
 
     /** Polls when the line is quiet and drops the connection if the receiver stops answering. */
     private suspend fun watchdog() {
         while (true) {
-            delay(5_000)
+            delay(timing.watchdogTickMs)
             val quiet = System.currentTimeMillis() - lastRx
-            if (quiet > 15_000) throw IOException("Receiver stopped responding")
-            if (quiet > 5_000) outbox.offer("PWRQSTN", "PWRQSTN")
+            if (quiet > timing.dropWhenQuietMs) throw IOException("Receiver stopped responding")
+            if (quiet > timing.pollWhenQuietMs) outbox.offer("PWRQSTN", "PWRQSTN")
         }
     }
 
@@ -174,13 +197,13 @@ class ReceiverClient(private val scope: CoroutineScope) {
             "PWR" -> if (after.power == true && before.power != true) queryAll(includeProfile = false)
             "SLI" -> if (after.input != before.input) {
                 // The signal format (and possibly the mode) changes after an input switch.
-                queryLater("LMDQSTN", 1_500)
-                queryLater("IFAQSTN", 1_500)
-                queryLater("IFAQSTN#2", 4_000)
+                queryLater("LMDQSTN", timing.requeryAfterInputMs)
+                queryLater("IFAQSTN", timing.requeryAfterInputMs)
+                queryLater("IFAQSTN#2", timing.requeryAfterInputLateMs)
             }
             "LMD" -> {
                 checkPendingMode(msg.param)
-                if (after.listeningMode != before.listeningMode) queryLater("IFAQSTN", 800)
+                if (after.listeningMode != before.listeningMode) queryLater("IFAQSTN", timing.requeryAfterModeMs)
             }
         }
     }
@@ -254,11 +277,8 @@ class ReceiverClient(private val scope: CoroutineScope) {
 
     companion object {
         private const val TAG = "Offkyo"
-        private const val CONNECT_TIMEOUT_MS = 4_000
-        private const val SEND_SPACING_MS = 100L
-        private const val MODE_CONFIRM_TIMEOUT_MS = 2_500L
 
-        private val INITIAL_QUERIES = listOf(
+        internal val INITIAL_QUERIES = listOf(
             "PWRQSTN", "MVLQSTN", "AMTQSTN", "SLIQSTN", "LMDQSTN", "IFAQSTN",
             "TFRQSTN", "CTLQSTN", "SWLQSTN", "PMBQSTN", "MOTQSTN",
             "CECQSTN", "DIMQSTN", "TUNQSTN", "ZPWQSTN",

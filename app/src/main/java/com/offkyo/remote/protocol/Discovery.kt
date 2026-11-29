@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import java.net.DatagramPacket
@@ -37,35 +38,7 @@ class Discovery(context: Context) {
         try {
             DatagramSocket().use { socket ->
                 socket.broadcast = true
-                socket.soTimeout = 300
-                val query = Iscp.encode("ECNQSTN", 'x')
-                val targets = broadcastAddresses()
-                val seen = mutableSetOf<String>()
-                val buf = ByteArray(1024)
-                val deadline = System.currentTimeMillis() + durationMs
-                var nextSend = 0L
-
-                while (System.currentTimeMillis() < deadline) {
-                    currentCoroutineContext().ensureActive()
-                    val now = System.currentTimeMillis()
-                    if (now >= nextSend) {
-                        for (addr in targets) {
-                            runCatching { socket.send(DatagramPacket(query, query.size, addr, Iscp.DEFAULT_PORT)) }
-                        }
-                        nextSend = now + 1_000
-                    }
-                    val packet = DatagramPacket(buf, buf.size)
-                    try {
-                        socket.receive(packet)
-                    } catch (_: SocketTimeoutException) {
-                        continue
-                    }
-                    val msg = Iscp.parsePacket(packet.data, packet.length) ?: continue
-                    if (msg.cmd != "ECN") continue
-                    val host = packet.address.hostAddress ?: continue
-                    val found = parseEcn(msg.param, host) ?: continue
-                    if (seen.add(found.identifier.ifEmpty { host })) emit(found)
-                }
+                emitAll(scanOn(socket, broadcastAddresses(), Iscp.DEFAULT_PORT, durationMs))
             }
         } finally {
             lock.release()
@@ -101,6 +74,47 @@ class Discovery(context: Context) {
     private fun ConnectivityManager.allNetworksCompat() = allNetworks.toList()
 
     companion object {
+        /**
+         * The Android-independent part of discovery: sends `!xECNQSTN` to each target once a
+         * second and emits each receiver that answers, once. Runs on the caller's dispatcher.
+         */
+        internal fun scanOn(
+            socket: DatagramSocket,
+            targets: List<InetAddress>,
+            port: Int,
+            durationMs: Long,
+            resendMs: Long = 1_000,
+        ): Flow<DiscoveredReceiver> = flow {
+            socket.soTimeout = 100
+            val query = Iscp.encode("ECNQSTN", 'x')
+            val seen = mutableSetOf<String>()
+            val buf = ByteArray(1024)
+            val deadline = System.currentTimeMillis() + durationMs
+            var nextSend = 0L
+
+            while (System.currentTimeMillis() < deadline) {
+                currentCoroutineContext().ensureActive()
+                val now = System.currentTimeMillis()
+                if (now >= nextSend) {
+                    for (addr in targets) {
+                        runCatching { socket.send(DatagramPacket(query, query.size, addr, port)) }
+                    }
+                    nextSend = now + resendMs
+                }
+                val packet = DatagramPacket(buf, buf.size)
+                try {
+                    socket.receive(packet)
+                } catch (_: SocketTimeoutException) {
+                    continue
+                }
+                val msg = Iscp.parsePacket(packet.data, packet.length) ?: continue
+                if (msg.cmd != "ECN") continue
+                val host = packet.address.hostAddress ?: continue
+                val found = parseEcn(msg.param, host) ?: continue
+                if (seen.add(found.identifier.ifEmpty { host })) emit(found)
+            }
+        }
+
         /** `TX-NR525/60128/DX/0009B0D65FFB` */
         fun parseEcn(param: String, host: String): DiscoveredReceiver? {
             val parts = param.split('/')

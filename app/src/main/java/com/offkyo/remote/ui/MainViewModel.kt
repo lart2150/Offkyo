@@ -8,7 +8,7 @@ import com.offkyo.remote.data.ReceiverClient
 import com.offkyo.remote.data.ReceiverState
 import com.offkyo.remote.data.SavedReceiver
 import com.offkyo.remote.data.SavedReceiverStore
-import com.offkyo.remote.protocol.Codec
+import com.offkyo.remote.protocol.Commands
 import com.offkyo.remote.protocol.DiscoveredReceiver
 import com.offkyo.remote.protocol.Discovery
 import com.offkyo.remote.protocol.Iscp
@@ -100,26 +100,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- commands -------------------------------------------------------------------------
 
-    fun setPower(on: Boolean) = client.send(if (on) "PWR01" else "PWR00", "PWR")
-    fun volumeUp() = client.send("MVLUP")
-    fun volumeDown() = client.send("MVLDOWN")
-    fun setVolume(v: Int) = client.send("MVL" + Codec.hex2(v.coerceIn(0, state.value.effectiveProfile.mainVolumeMax)), "MVL")
-    fun toggleMute() = client.send(if (state.value.muted == true) "AMT00" else "AMT01", "AMT")
-    fun selectInput(id: String) = client.send("SLI$id", "SLI")
+    private val profile get() = state.value.effectiveProfile
+
+    fun setPower(on: Boolean) = client.send(Commands.power(on), "PWR")
+    fun volumeUp() = client.send(Commands.VOLUME_UP)
+    fun volumeDown() = client.send(Commands.VOLUME_DOWN)
+    fun setVolume(v: Int) = client.send(Commands.volume(v, profile.mainVolumeMax), "MVL")
+    fun toggleMute() = client.send(Commands.toggleMute(state.value.muted), "AMT")
+    fun selectInput(id: String) = client.send(Commands.input(id), "SLI")
 
     fun selectListeningMode(code: String) = client.selectListeningMode(code)
 
-    fun setBass(v: Int) = client.send("TFRB" + Codec.signedLevel(v), "TFRB")
-    fun setTreble(v: Int) = client.send("TFRT" + Codec.signedLevel(v), "TFRT")
-    fun setCenter(v: Int) = client.send("CTL" + Codec.signedLevel(v), "CTL")
-    fun setSubwoofer(v: Int) = client.send("SWL" + Codec.signedLevel(v), "SWL")
-    fun setPhaseMatchingBass(on: Boolean) = client.send(if (on) "PMB01" else "PMB00", "PMB")
-    fun setMusicOptimizer(on: Boolean) = client.send(if (on) "MOT01" else "MOT00", "MOT")
+    fun setBass(v: Int) = client.send(Commands.bass(v, profile.control("Bass")), "TFRB")
+    fun setTreble(v: Int) = client.send(Commands.treble(v, profile.control("Treble")), "TFRT")
+    fun setCenter(v: Int) = client.send(Commands.center(v, profile.control("Center Level")), "CTL")
+    fun setSubwoofer(v: Int) = client.send(Commands.subwoofer(v, profile.control("Subwoofer Level")), "SWL")
+    fun setPhaseMatchingBass(on: Boolean) = client.send(Commands.phaseMatchingBass(on), "PMB")
+    fun setMusicOptimizer(on: Boolean) = client.send(Commands.musicOptimizer(on), "MOT")
 
     fun remote(target: RemoteTarget, key: String) = client.send(target.prefix + key)
-    fun display() = client.send("DIFTG")
-    fun dimmer() = client.send("DIMDIM")
-    fun enableCec() = client.send("CEC01", "CEC")
+    fun display() = client.send(Commands.DISPLAY)
+    fun dimmer() = client.send(Commands.DIMMER)
+    fun enableCec() = client.send(Commands.CEC_ON, "CEC")
 }
 
 /** Wrapper so "loaded, nothing saved" differs from "not loaded yet". */

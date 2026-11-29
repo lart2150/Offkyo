@@ -74,6 +74,41 @@ class CaptureTest {
         assertNotNull(s.profile)
     }
 
+    // ---- powered-on capture: PCM 2.0 upmixed by Dolby PLII Movie --------------------------
+
+    private val sessionOn by lazy { resource("session_on_pcm_plii.bin") }
+
+    @Test fun poweredOnSessionFramesRegardlessOfChunking() {
+        for (chunk in listOf(1, 5, 16, 1460, sessionOn.size)) {
+            val msgs = frame(sessionOn, chunk)
+            assertEquals("chunk=$chunk", 22, msgs.size)
+            assertEquals("chunk=$chunk", "NLS", msgs[0].cmd) // unsolicited push before any reply
+            assertEquals("chunk=$chunk", "NRI", msgs[1].cmd)
+        }
+    }
+
+    @Test fun poweredOnSessionReducesToReceiverState() {
+        val s = frame(sessionOn, 1460).fold(ReceiverState()) { acc, m -> acc.apply(m) }
+        assertEquals(true, s.power)
+        assertEquals(0x1B, s.volume)
+        assertEquals("10", s.input)
+        assertEquals("80", s.listeningMode)
+        val a = s.audioInfo!!
+        assertEquals("HDMI 1", a.input)
+        assertEquals("PCM", a.format)
+        assertEquals("48 kHz", a.sampleRate)
+        assertEquals("2.0 ch", a.inputChannels)
+        assertEquals("4.1 ch", a.outputChannels) // center speaker is off on this unit
+        assertEquals("PCM 2.0 ch", s.formatKey)
+        // The app's name for LMD80 matches what the receiver itself calls the mode.
+        assertEquals(a.listeningMode, ListeningModes.name(s.listeningMode))
+    }
+
+    @Test fun bothCapturesDescribeTheSameReceiver() {
+        val nri = { b: ByteArray -> frame(b, b.size).first { it.cmd == "NRI" }.param }
+        assertEquals(ReceiverProfile.parse(nri(session)), ReceiverProfile.parse(nri(sessionOn)))
+    }
+
     @Test fun parsesTheNriProfile() {
         val nri = frame(session, session.size).first { it.cmd == "NRI" }
         val p = ReceiverProfile.parse(nri.param)!!

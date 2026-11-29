@@ -30,6 +30,7 @@ class ReceiverClientTest {
         requeryAfterInputMs = 100,
         requeryAfterInputLateMs = 250,
         requeryAfterModeMs = 50,
+        formatPollMs = 60_000, // off for most tests; the poll tests set their own
     )
 
     private val fake = FakeReceiver()
@@ -189,6 +190,24 @@ class ReceiverClientTest {
         connectAndSettle()
         Thread.sleep(fast.requeryAfterInputLateMs + 200)
         assertEquals("one IFA query per session", 2, fake.count("IFAQSTN"))
+    }
+
+    @Test fun aSilentFormatChangeIsPickedUpByThePoll() {
+        client = ReceiverClient(scope, fast.copy(formatPollMs = 300))
+        fake.set("PWR", "01")
+        fake.change(dolbyPlus)
+        connectAndSettle()
+        awaitState(what = "Dolby D+ 5.1") { it.formatKey == "Dolby D + 5.1 ch" }
+        // Stream goes from 5.1 to 7.1: same mode, so the real receiver pushes nothing.
+        fake.set("IFA", "HDMI 1,Dolby D +,48 kHz,7.1 ch,Dolby D +,4.1 ch,")
+        awaitState(what = "Dolby D+ 7.1 via poll") { it.formatKey == "Dolby D + 7.1 ch" }
+    }
+
+    @Test fun theFormatIsNotPolledInStandby() {
+        client = ReceiverClient(scope, fast.copy(formatPollMs = 100))
+        connectAndSettle() // standby capture
+        Thread.sleep(600)
+        assertEquals(1, fake.count("IFAQSTN"))
     }
 
     @Test fun inputChangeRequeriesModeAndFormatTwice() {

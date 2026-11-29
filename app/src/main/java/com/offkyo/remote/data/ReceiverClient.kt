@@ -60,6 +60,12 @@ class ReceiverClient(
         val requeryAfterInputMs: Long = 1_500,
         val requeryAfterInputLateMs: Long = 4_000,
         val requeryAfterModeMs: Long = 800,
+        /**
+         * Re-read the signal format this often while the receiver is on. The TX-NR525 never
+         * pushes `IFA`: a format change is only visible when it also changes the mode (which
+         * is pushed), e.g. Dolby D 5.1 -> Dolby D+ 7.1 under Straight Decode is silent.
+         */
+        val formatPollMs: Long = 10_000,
     )
 
     private val _state = MutableStateFlow(ReceiverState())
@@ -165,6 +171,7 @@ class ReceiverClient(
                         launch { readLoop(socket.getInputStream(), id) }
                         launch { writeLoop(socket.getOutputStream()) }
                         launch { watchdog() }
+                        launch { formatPoll() }
                         queryAll(includeProfile = true)
                     }
                 }
@@ -218,6 +225,13 @@ class ReceiverClient(
             val quiet = System.currentTimeMillis() - lastRx
             if (quiet > timing.dropWhenQuietMs) throw IOException("Receiver stopped responding")
             if (quiet > timing.pollWhenQuietMs) outbox.offer("PWRQSTN", "PWRQSTN", null)
+        }
+    }
+
+    private suspend fun formatPoll() {
+        while (true) {
+            delay(timing.formatPollMs)
+            if (_state.value.power == true) outbox.offer("IFAQSTN", "IFAQSTN", null)
         }
     }
 

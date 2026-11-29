@@ -349,7 +349,17 @@ Receiver powered on from standby, input BD/DVD with no signal (`IFAAnalog,,,,Dir
 - **Redirected:** `02` Surround → `LMD80`.
 - **Rejected (`LMDN/A`, front display shows "Not Available"):** `04 07 11 12 14 15 16 1F 40 41 42 84 85 87 88 89 8A 8B 8C 90 91 92 93 94`.
 - Rejection is an explicit `LMDN/A` reply, not silence or a resend of the current mode.
-- Not yet tested: Dolby/DTS bitstream input, where `40` Straight Decode (and maybe `90` PLIIz Height) should become available.
+- Not yet tested: DTS bitstream input, where `40` Straight Decode (and maybe `90` PLIIz Height) should become available.
+
+### 6.2 What the receiver pushes, 2026-11-29 (listen-only connection)
+
+A connection that sent nothing logged every inbound message while the user changed sources and used the IR remote:
+
+- **Pushed:** `MVL` for every volume step from the remote, and `LMD` when the receiver changes mode by itself. Switching from a Dolby D+ 7.1 stream (Straight Decode) to YouTube stereo pushed `LMD80`, the mode it remembers for 2.0. `NLSC-P` arrives now and then. Earlier sessions also showed `SLI`, `PWR` and others as echoes.
+- **Not pushed: `IFA`.** The format change itself never arrived, even 30 s later. Starting another Dolby D+ 7.1 movie produced no messages at all.
+- **Replies go to every connection.** A query from another client shows up on all of them.
+
+So a format change is only visible when it also changes the mode. The app re-queries `IFA` after `LMD` and `SLI` changes and also polls it every 10 s while the receiver is on.
 
 ---
 

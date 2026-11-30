@@ -87,7 +87,7 @@ fun RemoteScreen(state: ReceiverState, vm: MainViewModel) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (!state.connected) {
+        if (!state.showControls) {
             CenteredMessage(if (state.status == ConnectionStatus.NotResponding) "The receiver isn't responding." else "Not connected.")
             return@Column
         }

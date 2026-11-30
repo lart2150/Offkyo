@@ -58,6 +58,14 @@ data class ReceiverState(
     val retryPaused: Boolean = false,
 ) {
     val connected get() = status == ConnectionStatus.Connected
+
+    /**
+     * Show the normal screens: connected, or briefly reconnecting with values from before.
+     * Reconnects happen in the background; only "not responding" (and the very first connect,
+     * when there's nothing to show) take over the screen.
+     */
+    val showControls: Boolean
+        get() = connected || (status != ConnectionStatus.NotResponding && (profile != null || power != null))
     val effectiveProfile get() = profile ?: ReceiverProfile.Fallback
     val formatKey get() = audioInfo?.formatKey ?: ""
     fun isModeRejected(code: String) = code in rejectedModes[formatKey].orEmpty()

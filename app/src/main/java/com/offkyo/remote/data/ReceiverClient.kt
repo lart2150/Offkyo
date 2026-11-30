@@ -119,9 +119,14 @@ class ReceiverClient(
         lastTarget = host to port
         stopSession()
         _state.update {
-            // What one receiver rejects says nothing about another.
-            val keep = if (it.host == host) it.rejectedModes else emptyMap()
-            ReceiverState(status = ConnectionStatus.Connecting, host = host, rejectedModes = keep)
+            if (it.host == host) {
+                // Same receiver: keep the last-known values on screen while reconnecting in the
+                // background; replies refresh them. Per-connection flags start over.
+                it.copy(status = ConnectionStatus.Connecting, lastError = null, unavailableControls = emptySet(), retryPaused = false)
+            } else {
+                // A different receiver: nothing carries over, including rejected modes.
+                ReceiverState(status = ConnectionStatus.Connecting, host = host)
+            }
         }
         val id = sessionId.incrementAndGet()
         session = scope.launch(Dispatchers.IO) { runSession(host, port, id) }

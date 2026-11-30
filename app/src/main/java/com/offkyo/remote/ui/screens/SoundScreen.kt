@@ -26,7 +26,7 @@ import com.offkyo.remote.ui.components.SectionCard
 @Composable
 fun SoundScreen(state: ReceiverState, vm: MainViewModel) {
     val profile = state.effectiveProfile
-    val active = state.connected && state.power == true
+    val active = state.showControls && state.power == true
 
     Column(
         Modifier
@@ -36,7 +36,7 @@ fun SoundScreen(state: ReceiverState, vm: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (!active) {
-            CenteredMessage(if (state.connected) "The receiver is in standby." else if (state.status == ConnectionStatus.NotResponding) "The receiver isn't responding." else "Not connected.")
+            CenteredMessage(if (state.showControls) "The receiver is in standby." else if (state.status == ConnectionStatus.NotResponding) "The receiver isn't responding." else "Not connected.")
             return@Column
         }
 

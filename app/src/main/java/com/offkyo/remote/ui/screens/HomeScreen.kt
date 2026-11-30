@@ -56,7 +56,7 @@ fun HomeScreen(state: ReceiverState, vm: MainViewModel) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (!state.connected) {
+        if (!state.showControls) {
             ConnectionCard(state, vm::retryConnection)
             return@Column
         }

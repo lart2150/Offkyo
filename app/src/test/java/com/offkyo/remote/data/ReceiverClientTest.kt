@@ -686,6 +686,38 @@ class ReceiverClientTest {
         assertEquals("probe only, no new profile request", 1, fake.count("NRIQSTN"))
     }
 
+    @Test fun reconnectingToTheSameReceiverKeepsTheScreenInsteadOfBlanking() {
+        connectAndSettle()
+        client.disconnect() // e.g. the 30 s grace period ran out
+        client.connect("127.0.0.1", fake.port) // back in the app
+        val s = client.state.value
+        assertEquals(ConnectionStatus.Connecting, s.status)
+        assertEquals("TX-NR525", s.profile?.model)
+        assertEquals(0x24, s.volume)
+        assertTrue("controls stay on screen while reconnecting", s.showControls)
+        awaitState(what = "connected") { it.connected }
+    }
+
+    @Test fun aDifferentReceiverStartsBlank() {
+        connectAndSettle()
+        FakeReceiver().use { other ->
+            client.connect("127.0.0.2", other.port) // a different receiver (address)
+            val s = client.state.value
+            assertEquals(null, s.profile)
+            assertEquals(null, s.volume)
+            assertFalse(s.showControls)
+        }
+    }
+
+    @Test fun notRespondingTakesOverTheScreenEvenWithKnownValues() {
+        client = ReceiverClient(scope, quickSilence)
+        connectAndSettle()
+        fake.silent = true
+        val s = awaitState(what = "not responding") { it.status == ConnectionStatus.NotResponding }
+        assertTrue(s.profile != null)
+        assertFalse(s.showControls)
+    }
+
     @Test fun disconnectGoesIdleAndStaysIdle() {
         connectAndSettle()
         client.disconnect()
